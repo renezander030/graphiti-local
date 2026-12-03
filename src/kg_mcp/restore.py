@@ -24,6 +24,7 @@ SUPPORTED_FORMATS = (1, FORMAT_VERSION)
 def read_snapshot(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     header: dict[str, Any] | None = None
     records: list[dict[str, Any]] = []
+    identities: set[tuple[Any, Any, Any]] = set()
     digest = hashlib.sha256()
     for line_number, line, item in json_rows(path):
         if header is None:
@@ -38,6 +39,10 @@ def read_snapshot(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
             continue
         if item.get("kind") not in KINDS:
             raise ValueError(f"{path}:{line_number}: unknown record kind {item.get('kind')!r}")
+        identity = (item["kind"], item.get("group_id"), item.get("uuid"))
+        if identity in identities:
+            raise ValueError(f"{path}:{line_number}: duplicate snapshot identity {identity!r}")
+        identities.add(identity)
         records.append(item)
         digest.update(line.rstrip("\r\n").encode("utf-8") + b"\n")
     if header is None:
@@ -150,6 +155,15 @@ async def restore_snapshot(
     else:
         planned = [(record, target_group(record, group, settings)) for record in records]
         groups = sorted({target for _, target in planned})
+    destinations = files if per_group else planned
+    identities: set[tuple[str, str, str]] = set()
+    for record, target in destinations:
+        identity = (record["kind"], target, record.get("uuid"))
+        if identity in identities:
+            raise ValueError(
+                f"duplicate restore identity {identity!r}; choose separate target groups"
+            )
+        identities.add(identity)
     counts = {kind: 0 for kind in KINDS}
     for record, _ in planned:
         counts[record["kind"]] += 1
