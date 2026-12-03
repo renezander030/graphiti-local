@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Bind reviews of legacy snapshots to their actual fact content ([reference](https://github.com/renezander030/graphiti-local/blob/main/src/kg_mcp/review.py)).
 - Reject duplicate snapshot records and target-group collisions before replay ([reference](https://github.com/mem0ai/mem0/issues/7879)).
 - Check restored Neo4j edge endpoints only within the selected group ([reference](https://github.com/getzep/graphiti/issues/2254)).
 ## 0.12.0

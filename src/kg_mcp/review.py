@@ -14,6 +14,16 @@ REVIEW_FORMAT_VERSION = 1
 DECISIONS = {"accept", "refuse", "contested", "review"}
 
 
+def _snapshot_digest(header: dict[str, Any], records: list[dict[str, Any]]) -> str:
+    """Bind legacy snapshots to their content as well as checksummed snapshots."""
+    if header.get("sha256") and header.get("format_version") != 1:
+        return header["sha256"]
+    import json
+
+    canonical = json.dumps(records, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def default_decisions_path(snapshot: Path) -> Path:
     return snapshot.with_suffix(snapshot.suffix + ".review.jsonl")
 
@@ -31,7 +41,7 @@ def create_decision_template(snapshot: Path, output: Path | None = None) -> dict
         "kind": "review",
         "format_version": REVIEW_FORMAT_VERSION,
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "snapshot_sha256": header.get("sha256"),
+        "snapshot_sha256": _snapshot_digest(header, records),
         "snapshot_record_count": len(records),
         "decision_scope": "entity_edge",
         "instructions": "change each decision from review to accept, refuse, or contested",
@@ -51,7 +61,7 @@ def create_decision_template(snapshot: Path, output: Path | None = None) -> dict
     return {
         "output": str(destination),
         "facts": len(edges),
-        "snapshot_sha256": header.get("sha256"),
+        "snapshot_sha256": _snapshot_digest(header, records),
     }
 
 
@@ -88,7 +98,7 @@ def apply_review_decisions(
     """Create a checksum-valid promotion snapshot containing accepted fact edges only."""
     snapshot_header, records = read_snapshot(snapshot)
     review_header, rows = _read_decisions(decisions)
-    if review_header.get("snapshot_sha256") != snapshot_header.get("sha256"):
+    if review_header.get("snapshot_sha256") != _snapshot_digest(snapshot_header, records):
         raise ValueError(
             f"{decisions}: decisions target snapshot {review_header.get('snapshot_sha256')}, "
             f"not {snapshot_header.get('sha256')}"
