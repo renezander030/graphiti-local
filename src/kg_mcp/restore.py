@@ -108,8 +108,13 @@ ENDPOINTS = {
 }
 
 
-async def _known_uuids(driver: Any, label: str) -> set[str]:
-    rows, _, _ = await driver.execute_query(f"MATCH (n:{label}) RETURN n.uuid AS uuid")
+async def _known_uuids(driver: Any, label: str, group: str | None = None) -> set[str]:
+    query = f"MATCH (n:{label})"
+    params = {}
+    if group is not None:
+        query += " WHERE n.group_id = $group_id"
+        params["group_id"] = group
+    rows, _, _ = await driver.execute_query(query + " RETURN n.uuid AS uuid", **params)
     return {row["uuid"] for row in rows}
 
 
@@ -207,7 +212,10 @@ async def _restore_into(
                     if kind in ENDPOINTS:
                         if target not in known:
                             known[target] = {
-                                label: await _known_uuids(driver, label)
+                                label: await _known_uuids(
+                                    driver, label,
+                                    target if settings.database.provider == "neo4j" else None,
+                                )
                                 for label in ("Entity", "Episodic")
                             }
                         missing = _missing_endpoint(model, kind, known[target])

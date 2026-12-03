@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+
+- Check restored Neo4j edge endpoints only within the selected group ([reference](https://github.com/getzep/graphiti/issues/2254)).
 ## 0.12.0
 
 - Stop application-level retries after terminal model-provider HTTP 400, 401, 403,
