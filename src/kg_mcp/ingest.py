@@ -235,13 +235,18 @@ def _reference_time(value: str | None) -> datetime:
 
 def record_key(record: dict[str, Any], domain: str) -> str:
     """Content hash so a re-run recognises a record it already ingested."""
-    material = "\x1f".join(
-        [
+    fields = [
             domain,
             str(record.get("name", "")).strip(),
             str(record.get("body", "")).strip(),
             str(record.get("valid_at") or ""),
         ]
+    # Keep existing ledger keys stable; escape field boundaries only for records
+    # containing the separator that the original encoding left ambiguous.
+    material = (
+        json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+        if any("\x1f" in field for field in fields)
+        else "\x1f".join(fields)
     )
     return hashlib.sha256(material.encode("utf-8")).hexdigest()[:32]
 
