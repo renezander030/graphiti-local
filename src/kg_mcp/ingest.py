@@ -46,7 +46,10 @@ def read_records(path: Path, *, skip_invalid: bool = False) -> list[dict[str, An
             raise SystemExit(f"{path}:{line_number}: each line must be an object")
         if line_number == 1 and record.get("kind") == "export":
             raise SystemExit(f"{path}: this is a kg export snapshot; pass --restore to replay it")
-        missing = [name for name in ("name", "body") if not str(record.get(name, "")).strip()]
+        missing = [
+            name for name in ("name", "body")
+            if not isinstance(record.get(name), str) or not record[name].strip()
+        ]
         if missing:
             if skip_invalid:
                 continue
@@ -192,8 +195,9 @@ def read_input(
             raise ValueError(f"{source}: JSON input must be an object or non-empty object list")
         raw_records = list(items)
         for item in raw_records:
-            if not str(item.get("name", "")).strip() or not str(item.get("body", "")).strip():
-                raise ValueError(f"{source}: every JSON record needs non-empty name and body")
+            for field in ("name", "body"):
+                if not isinstance(item.get(field), str) or not item[field].strip():
+                    raise ValueError(f"{source}: every JSON record needs non-empty text {field}")
     elif selected == "text":
         body = source.read_text(encoding="utf-8").strip()
         if not body:
