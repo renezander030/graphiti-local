@@ -356,7 +356,7 @@ def test_the_openai_reranker_defaults_to_a_model_that_is_still_served(configured
 
     settings = load_config().model_copy(deep=True)
     settings.reranker.provider, settings.reranker.api_key = "openai", "test-only"
-    assert build_reranker(settings).config.model == OPENAI_RERANKER_MODEL == "gpt-4.1-mini"
+    assert build_reranker(settings).config.model == OPENAI_RERANKER_MODEL == "gpt-6-luna"
     settings.reranker.model = "my-model"
     assert build_reranker(settings).config.model == "my-model"
 

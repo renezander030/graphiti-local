@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Migrate extraction and opt-in OpenAI reranking defaults to GPT-6 Luna with compatible request parameters and numeric relevance scoring ([reference](https://github.com/getzep/graphiti/pull/2275)).
+
 - Refuse null and structured names or bodies in JSON and JSONL imports ([reference](https://github.com/renezander030/graphiti-local/blob/main/src/kg_mcp/ingest.py)).
 - Disambiguate resume keys with embedded separators while retaining existing normal keys ([reference](https://github.com/renezander030/graphiti-local/blob/main/src/kg_mcp/gates.py)).
 - Use a unique temporary write probe so preflight preserves existing workspace files ([reference](https://github.com/renezander030/graphiti-local/blob/main/src/kg_mcp/export.py)).

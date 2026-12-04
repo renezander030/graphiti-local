@@ -293,7 +293,7 @@ class Settings(BaseModel):
     graph: GraphConfig = Field(default_factory=GraphConfig)
     workspace: WorkspaceConfig = Field(default_factory=WorkspaceConfig)
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
-    llm: LLMConfig = Field(default_factory=lambda: LLMConfig(model="gpt-4.1-mini"))
+    llm: LLMConfig = Field(default_factory=lambda: LLMConfig(model="gpt-6-luna"))
     embedder: EmbedderConfig = Field(
         default_factory=lambda: EmbedderConfig(model="text-embedding-3-small")
     )
