@@ -33,17 +33,21 @@ def graph_drivers(graph: Any, settings: Any, groups: list[str] | None = None) ->
 
 
 async def collect(graph: Any, settings: Any, groups: list[str], fetch: Any) -> list[Any]:
-    """What ``fetch(driver, group_ids)`` returns across the groups' scopes, once per uuid."""
+    """Collect overlapping scopes once per identity, preserving snapshot kind and group."""
     from graphiti_core.errors import GroupsEdgesNotFoundError
 
-    found: dict[str, Any] = {}
+    found: dict[Any, Any] = {}
     for driver, ids in group_scopes(graph, settings, groups):
         try:
             records = await fetch(driver, ids) or []
         except GroupsEdgesNotFoundError:  # graphiti's way of saying "no edges here"
             records = []
         for record in records:
-            found.setdefault(record["uuid"] if isinstance(record, dict) else record.uuid, record)
+            identity = (
+                (record.get("kind"), record.get("group_id"), record["uuid"])
+                if isinstance(record, dict) else record.uuid
+            )
+            found.setdefault(identity, record)
     return list(found.values())
 
 

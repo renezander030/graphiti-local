@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve record kind and group when collecting snapshot records that share a UUID ([group-isolation contract](https://github.com/renezander030/graphiti-local/pull/5)).
+
 - Migrate extraction and opt-in OpenAI reranking defaults to GPT-6 Luna with compatible request parameters and numeric relevance scoring ([reference](https://github.com/getzep/graphiti/pull/2275)).
 
 - Refuse null and structured names or bodies in JSON and JSONL imports ([reference](https://github.com/renezander030/graphiti-local/blob/main/src/kg_mcp/ingest.py)).
