@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Refuse UUID-only review decisions over ambiguous facts from multiple groups; export those groups separately ([group-isolation contract](https://github.com/renezander030/graphiti-local/pull/5)).
+
 - Preserve record kind and group when collecting snapshot records that share a UUID ([group-isolation contract](https://github.com/renezander030/graphiti-local/pull/5)).
 
 - Migrate extraction and opt-in OpenAI reranking defaults to GPT-6 Luna with compatible request parameters and numeric relevance scoring ([reference](https://github.com/getzep/graphiti/pull/2275)).

@@ -32,11 +32,26 @@ def default_approved_path(snapshot: Path) -> Path:
     return snapshot.with_suffix(snapshot.suffix + ".approved.jsonl")
 
 
+def _review_edges(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Format-1 decisions name a UUID, so two groups cannot share that identity."""
+    edges = [record for record in records if record["kind"] == "entity_edge"]
+    seen: set[str] = set()
+    for edge in edges:
+        uuid = edge["uuid"]
+        if uuid in seen:
+            raise ValueError(
+                f"ambiguous fact edge UUID {uuid!r} across groups; export groups separately "
+                "before reviewing"
+            )
+        seen.add(uuid)
+    return edges
+
+
 def create_decision_template(snapshot: Path, output: Path | None = None) -> dict[str, Any]:
     """Write one explicit decision row for every extracted fact edge."""
     header, records = read_snapshot(snapshot)
     destination = output or default_decisions_path(snapshot)
-    edges = [record for record in records if record["kind"] == "entity_edge"]
+    edges = _review_edges(records)
     review_header = {
         "kind": "review",
         "format_version": REVIEW_FORMAT_VERSION,
@@ -97,6 +112,7 @@ def apply_review_decisions(
 ) -> dict[str, Any]:
     """Create a checksum-valid promotion snapshot containing accepted fact edges only."""
     snapshot_header, records = read_snapshot(snapshot)
+    edges = _review_edges(records)
     review_header, rows = _read_decisions(decisions)
     if review_header.get("snapshot_sha256") != _snapshot_digest(snapshot_header, records):
         raise ValueError(
@@ -104,9 +120,7 @@ def apply_review_decisions(
             f"not {snapshot_header.get('sha256')}"
         )
 
-    expected = {
-        record["uuid"] for record in records if record.get("kind") == "entity_edge"
-    }
+    expected = {record["uuid"] for record in edges}
     by_uuid: dict[str, dict[str, Any]] = {}
     for row in rows:
         uuid = str(row.get("uuid") or "")
