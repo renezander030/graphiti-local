@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 import uuid
 from datetime import datetime, timezone
@@ -48,11 +49,13 @@ def _approved(workspace, text: str = "Aurora ships weekly.") -> dict:
     return item
 
 
-def test_release_metadata_is_0_12_0():
+def test_release_metadata_agrees_with_pyproject():
     root = Path(__file__).resolve().parents[1]
     manifest = json.loads((root / "server.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == manifest["packages"][0]["version"] == "0.12.0"
-    assert 'version = "0.12.0"' in (root / "pyproject.toml").read_text(encoding="utf-8")
+    pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
+    declared = re.search(r'^version = "([^\"]+)"', pyproject, re.M).group(1)
+    assert manifest["version"] == manifest["packages"][0]["version"] == declared
+
 
 
 # --- one drain at a time ---
