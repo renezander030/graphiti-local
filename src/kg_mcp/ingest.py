@@ -378,7 +378,8 @@ async def _add_episode(
     Returns ``(result, attempts, error)``; ``error`` is the last exception once the
     record is given up, else ``None``. One bad episode must not cost the batch.
     """
-    from graphiti_core.nodes import EpisodeType
+    from graphiti_core.errors import NodeNotFoundError
+    from graphiti_core.nodes import EpisodeType, EpisodicNode
 
     result = None
     attempts = 0
@@ -386,7 +387,7 @@ async def _add_episode(
     while attempts < settings.graph.ingest_max_attempts:
         attempts += 1
         try:
-            result = await graph.add_episode(
+            payload = dict(
                 name=str(record["name"]).strip(),
                 episode_body=str(record["body"]).strip(),
                 source=EpisodeType.text,
@@ -395,6 +396,26 @@ async def _add_episode(
                 group_id=None if settings.database.provider == "ladybug" else domain,
                 uuid=episode_uuid(key),
             )
+            try:
+                result = await graph.add_episode(**payload)
+            except NodeNotFoundError as exc:
+                # The pinned core treats an explicit UUID as an existing episode.
+                # Seed only this missing import identity, under the writer lock;
+                # subsequent attempts reuse it without replacing its source data.
+                if str(exc) != f"node {payload['uuid']} not found":
+                    raise
+                episode = EpisodicNode(
+                    uuid=payload["uuid"], name=payload["name"],
+                    content=payload["episode_body"], source=payload["source"],
+                    source_description=payload["source_description"],
+                    valid_at=payload["reference_time"], group_id=payload["group_id"] or "",
+                )
+                driver = (
+                    graph.driver.clone(database=domain)
+                    if settings.database.provider == "falkordb" else graph.driver
+                )
+                await episode.save(driver)
+                result = await graph.add_episode(**payload)
             return result, attempts, None
         except Exception as exc:  # one bad episode must not cost the batch
             last_error = exc
