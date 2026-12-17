@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.0
+
 - Create a missing stable episode identity before extraction when the pinned core requires an existing episode, preserving import retries and graph-group routing.
 
 - Refuse UUID-only review decisions over ambiguous facts from multiple groups; export those groups separately ([group-isolation contract](https://github.com/renezander030/graphiti-local/pull/5)).
