@@ -351,7 +351,14 @@ multi-label node search fans out by label before merging UUIDs. Identifiers such
 `foo_bar` are unchanged.
 
 With `reranker.provider: openai` and no `reranker.model`, the reranker uses
-`gpt-4.1-mini`; graphiti-core's own default, `gpt-4.1-nano`, is retired on 2026-10-23.
+`gpt-6-luna`, as do extraction defaults and the hosted example configurations.
+GPT-4.1 mini retires on 2027-01-14. The Luna reranker requests a numeric relevance
+score from 0 to 100, normalized to [0, 1], rather than log probabilities; incomplete
+or malformed scores raise an error. Explicit other model names retain core's
+legacy reranking protocol. Luna extraction uses reasoning effort `none`, omits
+temperature, and preserves the configured output ceiling in both API modes.
+These adapters follow [upstream #2275](https://github.com/getzep/graphiti/pull/2275);
+transport tests establish request compatibility, not paid-provider quality or latency.
 
 `llm.max_tokens` is a hard output ceiling for every extraction call, including an
 upstream prompt that requests a larger budget. `llm.api_mode` selects `responses`,

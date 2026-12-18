@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+## 0.13.0
+
+- Create a missing stable episode identity before extraction when the pinned core requires an existing episode, preserving import retries and graph-group routing.
+
+- Refuse UUID-only review decisions over ambiguous facts from multiple groups; export those groups separately ([group-isolation contract](https://github.com/renezander030/graphiti-local/pull/5)).
+
+- Preserve record kind and group when collecting snapshot records that share a UUID ([group-isolation contract](https://github.com/renezander030/graphiti-local/pull/5)).
+
+- Migrate extraction and opt-in OpenAI reranking defaults to GPT-6 Luna with compatible request parameters and numeric relevance scoring ([reference](https://github.com/getzep/graphiti/pull/2275)).
+
+- Refuse null and structured names or bodies in JSON and JSONL imports ([reference](https://github.com/renezander030/graphiti-local/blob/main/src/kg_mcp/ingest.py)).
+- Disambiguate resume keys with embedded separators while retaining existing normal keys ([reference](https://github.com/renezander030/graphiti-local/blob/main/src/kg_mcp/gates.py)).
+- Use a unique temporary write probe so preflight preserves existing workspace files ([reference](https://github.com/renezander030/graphiti-local/blob/main/src/kg_mcp/export.py)).
+- Bind reviews of legacy snapshots to their actual fact content ([reference](https://github.com/renezander030/graphiti-local/blob/main/src/kg_mcp/review.py)).
+- Reject duplicate snapshot records and target-group collisions before replay ([reference](https://github.com/mem0ai/mem0/issues/7879)).
+- Check restored Neo4j edge endpoints only within the selected group ([reference](https://github.com/getzep/graphiti/issues/2254)).
 ## 0.12.0
 
 - Stop application-level retries after terminal model-provider HTTP 400, 401, 403,

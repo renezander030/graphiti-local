@@ -46,7 +46,10 @@ def read_records(path: Path, *, skip_invalid: bool = False) -> list[dict[str, An
             raise SystemExit(f"{path}:{line_number}: each line must be an object")
         if line_number == 1 and record.get("kind") == "export":
             raise SystemExit(f"{path}: this is a kg export snapshot; pass --restore to replay it")
-        missing = [name for name in ("name", "body") if not str(record.get(name, "")).strip()]
+        missing = [
+            name for name in ("name", "body")
+            if not isinstance(record.get(name), str) or not record[name].strip()
+        ]
         if missing:
             if skip_invalid:
                 continue
@@ -192,8 +195,9 @@ def read_input(
             raise ValueError(f"{source}: JSON input must be an object or non-empty object list")
         raw_records = list(items)
         for item in raw_records:
-            if not str(item.get("name", "")).strip() or not str(item.get("body", "")).strip():
-                raise ValueError(f"{source}: every JSON record needs non-empty name and body")
+            for field in ("name", "body"):
+                if not isinstance(item.get(field), str) or not item[field].strip():
+                    raise ValueError(f"{source}: every JSON record needs non-empty text {field}")
     elif selected == "text":
         body = source.read_text(encoding="utf-8").strip()
         if not body:
@@ -235,13 +239,18 @@ def _reference_time(value: str | None) -> datetime:
 
 def record_key(record: dict[str, Any], domain: str) -> str:
     """Content hash so a re-run recognises a record it already ingested."""
-    material = "\x1f".join(
-        [
+    fields = [
             domain,
             str(record.get("name", "")).strip(),
             str(record.get("body", "")).strip(),
             str(record.get("valid_at") or ""),
         ]
+    # Keep existing ledger keys stable; escape field boundaries only for records
+    # containing the separator that the original encoding left ambiguous.
+    material = (
+        json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+        if any("\x1f" in field for field in fields)
+        else "\x1f".join(fields)
     )
     return hashlib.sha256(material.encode("utf-8")).hexdigest()[:32]
 
@@ -369,7 +378,8 @@ async def _add_episode(
     Returns ``(result, attempts, error)``; ``error`` is the last exception once the
     record is given up, else ``None``. One bad episode must not cost the batch.
     """
-    from graphiti_core.nodes import EpisodeType
+    from graphiti_core.errors import NodeNotFoundError
+    from graphiti_core.nodes import EpisodeType, EpisodicNode
 
     result = None
     attempts = 0
@@ -377,7 +387,7 @@ async def _add_episode(
     while attempts < settings.graph.ingest_max_attempts:
         attempts += 1
         try:
-            result = await graph.add_episode(
+            payload = dict(
                 name=str(record["name"]).strip(),
                 episode_body=str(record["body"]).strip(),
                 source=EpisodeType.text,
@@ -386,6 +396,26 @@ async def _add_episode(
                 group_id=None if settings.database.provider == "ladybug" else domain,
                 uuid=episode_uuid(key),
             )
+            try:
+                result = await graph.add_episode(**payload)
+            except NodeNotFoundError as exc:
+                # The pinned core treats an explicit UUID as an existing episode.
+                # Seed only this missing import identity, under the writer lock;
+                # subsequent attempts reuse it without replacing its source data.
+                if str(exc) != f"node {payload['uuid']} not found":
+                    raise
+                episode = EpisodicNode(
+                    uuid=payload["uuid"], name=payload["name"],
+                    content=payload["episode_body"], source=payload["source"],
+                    source_description=payload["source_description"],
+                    valid_at=payload["reference_time"], group_id=payload["group_id"] or "",
+                )
+                driver = (
+                    graph.driver.clone(database=domain)
+                    if settings.database.provider == "falkordb" else graph.driver
+                )
+                await episode.save(driver)
+                result = await graph.add_episode(**payload)
             return result, attempts, None
         except Exception as exc:  # one bad episode must not cost the batch
             last_error = exc

@@ -29,7 +29,7 @@ database:
     password: ${NEO4J_PASSWORD:}
 
 llm:
-  model: ${KG_LLM_MODEL:gpt-4.1-mini}
+  model: ${KG_LLM_MODEL:gpt-6-luna}
   api_url: ${KG_LLM_API_URL:https://api.openai.com/v1}
   api_key: ${OPENAI_API_KEY:}
   structured_output_mode: json_schema

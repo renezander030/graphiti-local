@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -85,9 +86,9 @@ def check_workspace(settings: Settings) -> dict[str, str]:
     directory = workspace_dir(settings)
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        probe = directory / ".doctor-write-probe"
-        probe.write_text("ok", encoding="utf-8")
-        probe.unlink()
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8", dir=directory) as probe:
+            probe.write("ok")
+            probe.flush()
     except Exception as exc:
         return _check("workspace", FAIL, f"{directory} is not writable: {exc}")
     return _check("workspace", OK, f"{directory} is writable")

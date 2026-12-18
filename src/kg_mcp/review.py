@@ -14,6 +14,16 @@ REVIEW_FORMAT_VERSION = 1
 DECISIONS = {"accept", "refuse", "contested", "review"}
 
 
+def _snapshot_digest(header: dict[str, Any], records: list[dict[str, Any]]) -> str:
+    """Bind legacy snapshots to their content as well as checksummed snapshots."""
+    if header.get("sha256") and header.get("format_version") != 1:
+        return header["sha256"]
+    import json
+
+    canonical = json.dumps(records, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def default_decisions_path(snapshot: Path) -> Path:
     return snapshot.with_suffix(snapshot.suffix + ".review.jsonl")
 
@@ -22,16 +32,31 @@ def default_approved_path(snapshot: Path) -> Path:
     return snapshot.with_suffix(snapshot.suffix + ".approved.jsonl")
 
 
+def _review_edges(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Format-1 decisions name a UUID, so two groups cannot share that identity."""
+    edges = [record for record in records if record["kind"] == "entity_edge"]
+    seen: set[str] = set()
+    for edge in edges:
+        uuid = edge["uuid"]
+        if uuid in seen:
+            raise ValueError(
+                f"ambiguous fact edge UUID {uuid!r} across groups; export groups separately "
+                "before reviewing"
+            )
+        seen.add(uuid)
+    return edges
+
+
 def create_decision_template(snapshot: Path, output: Path | None = None) -> dict[str, Any]:
     """Write one explicit decision row for every extracted fact edge."""
     header, records = read_snapshot(snapshot)
     destination = output or default_decisions_path(snapshot)
-    edges = [record for record in records if record["kind"] == "entity_edge"]
+    edges = _review_edges(records)
     review_header = {
         "kind": "review",
         "format_version": REVIEW_FORMAT_VERSION,
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "snapshot_sha256": header.get("sha256"),
+        "snapshot_sha256": _snapshot_digest(header, records),
         "snapshot_record_count": len(records),
         "decision_scope": "entity_edge",
         "instructions": "change each decision from review to accept, refuse, or contested",
@@ -51,7 +76,7 @@ def create_decision_template(snapshot: Path, output: Path | None = None) -> dict
     return {
         "output": str(destination),
         "facts": len(edges),
-        "snapshot_sha256": header.get("sha256"),
+        "snapshot_sha256": _snapshot_digest(header, records),
     }
 
 
@@ -87,16 +112,15 @@ def apply_review_decisions(
 ) -> dict[str, Any]:
     """Create a checksum-valid promotion snapshot containing accepted fact edges only."""
     snapshot_header, records = read_snapshot(snapshot)
+    edges = _review_edges(records)
     review_header, rows = _read_decisions(decisions)
-    if review_header.get("snapshot_sha256") != snapshot_header.get("sha256"):
+    if review_header.get("snapshot_sha256") != _snapshot_digest(snapshot_header, records):
         raise ValueError(
             f"{decisions}: decisions target snapshot {review_header.get('snapshot_sha256')}, "
             f"not {snapshot_header.get('sha256')}"
         )
 
-    expected = {
-        record["uuid"] for record in records if record.get("kind") == "entity_edge"
-    }
+    expected = {record["uuid"] for record in edges}
     by_uuid: dict[str, dict[str, Any]] = {}
     for row in rows:
         uuid = str(row.get("uuid") or "")

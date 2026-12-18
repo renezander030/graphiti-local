@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from kg_mcp.config import Settings
+from kg_mcp.openai_compat import OPENAI_DEFAULT_MODEL, adapt_luna_chat, luna_request
 
 
 def _is_official_openai(url: str) -> bool:
@@ -64,7 +65,7 @@ async def bounded(awaitable: Any, seconds: float, what: str) -> Any:
         ) from exc
 
 
-OPENAI_RERANKER_MODEL = "gpt-4.1-mini"
+OPENAI_RERANKER_MODEL = OPENAI_DEFAULT_MODEL
 
 
 # Full-text fields graphiti-core indexes on FalkorDB, one DDL statement per field
@@ -100,8 +101,7 @@ def build_reranker(settings: Settings):
 
     from graphiti_core.llm_client.config import LLMConfig
 
-    # graphiti-core's OpenAI reranker default, gpt-4.1-nano, is retired on 2026-10-23;
-    # gpt-4.1-mini accepts the same request unchanged.
+    # The pinned core's logprob request is incompatible with the replacement model.
     default = OPENAI_RERANKER_MODEL if provider == "openai" else None
     config = LLMConfig(
         api_key=settings.reranker.api_key or None,
@@ -109,9 +109,9 @@ def build_reranker(settings: Settings):
         model=settings.reranker.model or default,
     )
     if provider == "openai":
-        from graphiti_core.cross_encoder.openai_reranker_client import OpenAIRerankerClient
+        from kg_mcp.openai_reranker import OpenAIScoreReranker
 
-        return OpenAIRerankerClient(config=config)
+        return OpenAIScoreReranker(config=config)
     from graphiti_core.cross_encoder.gemini_reranker_client import GeminiRerankerClient
 
     return GeminiRerankerClient(config=config)
@@ -173,8 +173,9 @@ def refuse_truncated_output(llm: Any) -> Any:
         response = await create(*args, **kwargs)
         choices = getattr(response, "choices", None) or []
         if choices and getattr(choices[0], "finish_reason", None) == "length":
+            ceiling = kwargs.get("max_tokens", kwargs.get("max_completion_tokens"))
             raise OutputTruncatedError(
-                f"the model's answer reached max_tokens ({kwargs.get('max_tokens')}) and was "
+                f"the model's answer reached max_tokens ({ceiling}) and was "
                 "cut off; raise llm.max_tokens or split the episode"
             )
         return response
@@ -263,7 +264,7 @@ def build_llm(settings: Settings):
             # Read the status before parsing: a cut-off JSON answer otherwise becomes a
             # repair prompt (two more paid requests), and the ingest loop sends it again.
             # Through the no-retry channel it is raised once, as generic mode does.
-            raw = await raw_parse(*args, **kwargs)
+            raw = await raw_parse(*args, **luna_request(kwargs, responses=True))
             body = raw.http_response.json()
             details = body.get("incomplete_details") or {}
             reason = details.get("reason")
@@ -309,7 +310,7 @@ def build_llm(settings: Settings):
                 )
             )
         )
-    return cap_llm_tokens(llm, settings.llm.max_tokens)
+    return cap_llm_tokens(adapt_luna_chat(llm), settings.llm.max_tokens)
 
 
 # graphiti-core joins a multi-group Lucene filter as ``group_id:"a" OR group_id:"b" AND (q)``.
