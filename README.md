@@ -1,6 +1,8 @@
 ![Graphiti Local](https://raw.githubusercontent.com/renezander030/graphiti-local/main/assets/graphiti-local-logo.png)
 
 # Graphiti Local
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-renezander030-graphiti-local-b5486a6f/badge.svg)](https://www.tensorblock.co/mcp/servers/github-renezander030-graphiti-local-b5486a6f)
+
 
 **Local memory for your agents. You approve what they learn.**
 
