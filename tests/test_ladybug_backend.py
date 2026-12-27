@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -75,14 +75,13 @@ def _count(driver) -> int:
 def test_write_open_creates_schema_and_every_fulltext_index(tmp_path: Path):
     from kg_mcp.ladybug import build_ladybug_driver, fulltext_indexes, missing_indexes
 
-    driver = build_ladybug_driver(str(tmp_path / "graph.ladybug"), read_only=False)
-    try:
-        _, connection = _writer(tmp_path / "graph.ladybug")
-        assert missing_indexes(connection) == []
-        assert len(fulltext_indexes()) == 4
-        connection.close()
-    finally:
-        asyncio.run(driver.close())
+    # Closed first: the engine refuses a second write open in one process.
+    asyncio.run(build_ladybug_driver(str(tmp_path / "graph.ladybug"), read_only=False).close())
+    database, connection = _writer(tmp_path / "graph.ladybug")
+    assert missing_indexes(connection) == []
+    assert len(fulltext_indexes()) == 4
+    connection.close()
+    database.close()
 
 
 def test_read_only_open_refuses_a_missing_database(tmp_path: Path):
@@ -119,7 +118,7 @@ def test_a_reader_coexists_with_a_writer(tmp_path: Path):
         connection.execute(
             "CREATE (:Entity {uuid: $u, name: 'Probe', group_id: '', created_at: $t, "
             "labels: ['Entity']})",
-            {"u": str(uuid.uuid4()), "t": datetime.now(timezone.utc)},
+            {"u": str(uuid.uuid4()), "t": datetime.now(UTC)},
         )
         connection.close()
         database.close()
@@ -140,7 +139,7 @@ def test_reopen_if_changed_picks_up_another_process_commit(tmp_path: Path):
         connection.execute(
             "CREATE (:Entity {uuid: $u, name: 'Probe', group_id: '', created_at: $t, "
             "labels: ['Entity']})",
-            {"u": str(uuid.uuid4()), "t": datetime.now(timezone.utc)},
+            {"u": str(uuid.uuid4()), "t": datetime.now(UTC)},
         )
         connection.execute("CHECKPOINT")
         connection.close()
@@ -194,7 +193,7 @@ def test_search_finds_a_fact_written_by_another_process(tmp_path: Path):
     path = tmp_path / "graph.ladybug"
     asyncio.run(_graph(path, read_only=False).close())
     database, connection = _writer(path)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     a, b, e = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
     for node in (a, b):
         connection.execute(
@@ -237,7 +236,7 @@ def test_collect_sweeps_the_empty_group_ingestion_writes(tmp_path: Path):
     path = tmp_path / "graph.ladybug"
     asyncio.run(_graph(path, read_only=False).close())
     database, connection = _writer(path)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     a, b = str(uuid.uuid4()), str(uuid.uuid4())
     for node in (a, b):
         connection.execute(
@@ -276,7 +275,7 @@ def test_verify_checks_invalidation_on_a_single_ladybug_file(tmp_path: Path, mon
     path = tmp_path / "graph.ladybug"
     asyncio.run(_graph(path, read_only=False).close())
     database, connection = _writer(path)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     a, b = str(uuid.uuid4()), str(uuid.uuid4())
     for node in (a, b):
         connection.execute(

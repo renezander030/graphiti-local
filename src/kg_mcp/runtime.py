@@ -59,7 +59,7 @@ async def bounded(awaitable: Any, seconds: float, what: str) -> Any:
     """Bound one graph call so a hung backend fails loudly instead of blocking forever."""
     try:
         return await asyncio.wait_for(awaitable, timeout=seconds)
-    except asyncio.TimeoutError as exc:
+    except TimeoutError as exc:
         raise TimeoutError(
             f"{what} timed out after {seconds:g}s; the backend did not answer"
         ) from exc

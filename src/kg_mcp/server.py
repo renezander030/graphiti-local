@@ -9,7 +9,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -110,8 +110,8 @@ def _parse_time(value: str | None) -> datetime | None:
         normalized = normalized[:-1] + "+00:00"
     parsed = datetime.fromisoformat(normalized)
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def _date_range(after: str | None, before: str | None):
@@ -371,7 +371,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             graph, active, groups, timeout = runtime(group_ids)
             episodes = await bounded(
                 graph.retrieve_episodes(
-                    reference_time=datetime.now(timezone.utc),
+                    reference_time=datetime.now(UTC),
                     last_n=max_episodes,
                     group_ids=groups,
                 ),

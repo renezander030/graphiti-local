@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from kg_mcp.config import Settings
@@ -25,8 +25,8 @@ def current_edge(edge: Any, *, now: datetime | None = None) -> bool:
     if invalid_at is None:
         return True
     if invalid_at.tzinfo is None:
-        invalid_at = invalid_at.replace(tzinfo=timezone.utc)
-    return invalid_at > (now or datetime.now(timezone.utc))
+        invalid_at = invalid_at.replace(tzinfo=UTC)
+    return invalid_at > (now or datetime.now(UTC))
 
 
 def current_edges(edges: list[Any], *, include_invalidated: bool) -> tuple[list[Any], int]:

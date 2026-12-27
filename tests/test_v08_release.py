@@ -6,7 +6,7 @@ import asyncio
 import json
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -157,7 +157,7 @@ def _ladybug_with_edge(path: Path, fact: str) -> str:
     database = ladybug.Database(str(path))
     connection = ladybug.Connection(database)
     load_extensions(connection)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     a, b, edge = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
     for node in (a, b):
         connection.execute(
@@ -392,10 +392,10 @@ def test_fact_duplicates_cluster_current_copies_between_the_same_entities():
             target_node_uuid=target,
             invalid_at=invalid_at,
             group_id="example",
-            created_at=datetime(2026, 10, day, tzinfo=timezone.utc),
+            created_at=datetime(2026, 10, day, tzinfo=UTC),
         )
 
-    past = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    past = datetime(2026, 1, 1, tzinfo=UTC)
     clusters = cluster_facts(
         [
             edge("e2", "Aurora uses DuckDB.", day=2),

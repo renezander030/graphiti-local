@@ -15,14 +15,25 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import logging
 import os
 import re
 import sys
 from pathlib import Path
 from typing import Any
 
+logger = logging.getLogger(__name__)
+
 EXTENSIONS = ("FTS", "VECTOR")
 SETUP_HINT = "run kg-ladybug-setup --database PATH --apply"
+# Whether the full-text indexes match the data, stored in the graph as the comment of the
+# Entity table. READY is written only after a checkpoint, by a setup or a writer that closed
+# cleanly. A killed writer leaves WRITING: the engine brings its records back but not their
+# index entries (LadybugDB/ladybug#1241, #2027). A graph from an older release has neither;
+# its indexes miss non-ASCII words (LadybugDB/ladybug#1092). Raise the number when a new
+# engine needs the indexes rebuilt again.
+INDEX_READY = "graphiti-local full-text 1 ready"
+INDEX_WRITING = "graphiti-local full-text 1 writing"
 _INDEX_STATEMENT = re.compile(r"CREATE_FTS_INDEX\('([^']+)',\s*'([^']+)'")
 
 
@@ -116,6 +127,29 @@ def load_extensions(connection: Any) -> list[str]:
     return missing
 
 
+def install_extension(connection: Any, extension: str) -> None:
+    """Install and load one extension, or say which one failed, for which engine, and why."""
+    try:
+        connection.execute(f"INSTALL {extension}")
+        connection.execute(f"LOAD EXTENSION {extension}")
+    except Exception as exc:
+        if "404" in str(exc):
+            advice = (
+                "this extension is not offered for download for this ladybug version and "
+                "platform; upgrade graphiti-local to a release that uses a newer ladybug, "
+                "then run this command again"
+            )
+        else:
+            advice = (
+                "check that this machine can reach https://extension.ladybugdb.com and can "
+                "write to the home directory, then run this command again"
+            )
+        raise RuntimeError(
+            f"Ladybug extension {extension} could not be installed for ladybug "
+            f"{engine_version()}: {advice}. Cause: {exc}"
+        ) from exc
+
+
 def present_indexes(connection: Any) -> set[tuple[str, str]]:
     rows = _rows(connection.execute("CALL SHOW_INDEXES() RETURN *"))
     return {(row["table_name"], row["index_name"]) for row in rows}
@@ -138,11 +172,97 @@ def ensure_indexes(connection: Any) -> list[str]:
     return created
 
 
+def index_state(connection: Any) -> str | None:
+    for row in _rows(connection.execute("CALL SHOW_TABLES() RETURN *")):
+        if row["name"] == "Entity":
+            return row["comment"] or None
+    return None
+
+
+def _set_index_state(connection: Any, state: str) -> None:
+    connection.execute(f"COMMENT ON TABLE Entity IS '{state}'")
+
+
+def mark_indexes_ready(connection: Any) -> None:
+    # The checkpoint comes first: a kill in between must leave the graph marked as writing.
+    connection.execute("CHECKPOINT")
+    _set_index_state(connection, INDEX_READY)
+    connection.execute("CHECKPOINT")
+
+
+def prepare_indexes(connection: Any) -> tuple[list[str], list[str]]:
+    """Create missing full-text indexes, and rebuild all of them unless marked ready.
+
+    Returns the names created and the names rebuilt. The mark is not set here, so an
+    interrupted rebuild starts again on the next setup or write open.
+    """
+    if index_state(connection) == INDEX_READY:
+        return ensure_indexes(connection), []
+    present = present_indexes(connection)
+    rebuilt = []
+    for table, index, _ in fulltext_indexes():
+        if (table, index) in present:
+            connection.execute(f"CALL DROP_FTS_INDEX('{table}', '{index}')")
+            rebuilt.append(index)
+    created = ensure_indexes(connection)
+    return [index for index in created if index not in rebuilt], rebuilt
+
+
+def index_problem(connection: Any, path: str) -> str | None:
+    """Why searches on this graph would miss facts, or ``None`` when they would not."""
+    state = index_state(connection)
+    if state == INDEX_READY:
+        return None
+    fix = f"run kg-ladybug-setup --database {path} --apply to rebuild its search indexes"
+    if state == INDEX_WRITING:
+        return (
+            f"a writer stopped without closing the ladybug database {path}, so searches would "
+            f"miss facts; {fix}"
+        )
+    return (
+        f"the ladybug database {path} was written by an older version, so searches would "
+        f"miss facts; {fix}"
+    )
+
+
+def _open_file(path: str, *, read_only: bool) -> Any:
+    """Open the file; when its write-ahead log cannot be replayed, say how to keep the data."""
+    ladybug = _alias_kuzu()
+    try:
+        return ladybug.Database(path, read_only=read_only)
+    except Exception as exc:
+        message = str(exc)
+        log = Path(f"{path}.wal")
+        if "Failed to load library" in message:
+            raise RuntimeError(
+                f"the write-ahead log of {path} needs Ladybug extensions that are not "
+                f"installed; run kg-ladybug-setup --database {path} --apply"
+            ) from exc
+        unreadable = isinstance(exc, MemoryError) or re.search(
+            r"\bWAL\b|checksum|bad_alloc|is inconsistent", message, re.I
+        )
+        if unreadable and log.exists() and log.stat().st_size:
+            # The engine reports some damaged logs as a failed memory allocation.
+            memory = isinstance(exc, MemoryError) or "bad_alloc" in message
+            first = (
+                "If this machine is short of memory, free some and try again. " if memory else ""
+            )
+            raise RuntimeError(
+                f"the write-ahead log {log} cannot be read, so the graph does not open. A "
+                f"writer was stopped before it closed the graph. {first}Stop every program that "
+                f"uses this graph, rename the log to {log}.broken and keep it, then run "
+                f"kg-ladybug-setup --database {path} --apply. The graph then opens as of its "
+                "last checkpoint; what was written after that is missing and has to be "
+                f"ingested again with --no-resume. Cause: {message or type(exc).__name__}"
+            ) from exc
+        raise
+
+
 def open_database(path: str, *, read_only: bool) -> tuple[Any, Any]:
     """Open the file and load the extensions; the messages name the fix, not the symptom."""
     ladybug = _alias_kuzu()
     try:
-        database = ladybug.Database(path, read_only=read_only)
+        database = _open_file(path, read_only=read_only)
     except RuntimeError as exc:
         message = str(exc)
         if read_only and "READ ONLY" in message.upper():
@@ -178,13 +298,21 @@ def signature(path: str) -> tuple[Any, ...]:
 def inspect_database(path: str) -> dict[str, Any]:
     """Read-only look at a database for ``kg doctor``: extensions and indexes."""
     ladybug = _alias_kuzu()
-    database = ladybug.Database(path, read_only=True)
+    from kg_mcp.write_lock import writer_is_open
+
+    database = _open_file(path, read_only=True)
     connection = ladybug.Connection(database)
     try:
-        missing_extensions = load_extensions(connection)
-        if missing_extensions:
-            return {"missing_extensions": missing_extensions, "missing_indexes": []}
-        return {"missing_extensions": [], "missing_indexes": missing_indexes(connection)}
+        report: dict[str, Any] = {
+            "missing_extensions": load_extensions(connection),
+            "missing_indexes": [],
+            "index_problem": None,
+        }
+        if not report["missing_extensions"]:
+            report["missing_indexes"] = missing_indexes(connection)
+            if not (index_state(connection) == INDEX_WRITING and writer_is_open(path)):
+                report["index_problem"] = index_problem(connection, path)
+        return report
     finally:
         connection.close()
         database.close()
@@ -194,10 +322,15 @@ def build_ladybug_driver(path: str, *, read_only: bool = False):
     ladybug = _alias_kuzu()
     from graphiti_core.driver.kuzu_driver import KuzuDriver
 
+    from kg_mcp.write_lock import hold_open_lock, writer_is_open
+
     class LadybugDriver(KuzuDriver):
         def __init__(self, database_path: str, *, read_only: bool):
             self.path = os.path.expanduser(database_path)
             self.read_only = read_only
+            self.open_lock = None
+            self.beside_writer = False
+            self.closed = False
             # KuzuDriver.__init__ wires the driver's operation objects, but it also opens
             # the path read-write and runs schema DDL, which a read-only open refuses. Wire
             # the operations against a throwaway in-memory database, then attach the file.
@@ -206,24 +339,46 @@ def build_ladybug_driver(path: str, *, read_only: bool = False):
             self._attach()
 
         def _attach(self) -> None:
-            database, connection = open_database(self.path, read_only=self.read_only)
-            try:
-                if self.read_only:
-                    missing = missing_indexes(connection)
-                    if missing:
-                        raise RuntimeError(
-                            f"ladybug database {self.path} has no full-text index for "
-                            f"{', '.join(missing)}; {SETUP_HINT}"
-                        )
-                else:
-                    self.db = database
-                    self.setup_schema()
-                    ensure_indexes(connection)
-            finally:
+            # A second look, because a writer may close cleanly between opening the file
+            # and asking whether that writer still lives.
+            for last_look in (False, True):
+                database, connection = open_database(self.path, read_only=self.read_only)
+                try:
+                    problem = self._prepare(database, connection)
+                    if problem and last_look:
+                        raise RuntimeError(problem)
+                except BaseException:
+                    connection.close()
+                    database.close()
+                    if self.open_lock is not None:
+                        self.open_lock.release()
+                    raise
                 connection.close()
+                if not problem:
+                    break
+                database.close()
             self.db = database
             self.opened = signature(self.path)
             self.client = ladybug.AsyncConnection(self.db, max_concurrent_queries=1)
+
+        def _prepare(self, database: Any, connection: Any) -> str | None:
+            """Ready a writer's graph, or say why a reader's searches would miss facts."""
+            if not self.read_only:
+                self.db = database
+                self.setup_schema()
+                prepare_indexes(connection)
+                self.open_lock = hold_open_lock(self.path)
+                _set_index_state(connection, INDEX_WRITING)
+                return None
+            missing = missing_indexes(connection)
+            if missing:
+                raise RuntimeError(
+                    f"ladybug database {self.path} has no full-text index for "
+                    f"{', '.join(missing)}; {SETUP_HINT}"
+                )
+            writing = index_state(connection) == INDEX_WRITING
+            self.beside_writer = writing and writer_is_open(self.path)
+            return None if self.beside_writer else index_problem(connection, self.path)
 
         def reopen_if_changed(self) -> bool:
             """Pick up commits made by another process since this handle was opened.
@@ -236,7 +391,9 @@ def build_ladybug_driver(path: str, *, read_only: bool = False):
             if not self.read_only:
                 return False
             current = signature(self.path)
-            if current == self.opened:
+            # A killed writer changes nothing in the file, so its end is looked for as well.
+            writer_ended = self.beside_writer and not writer_is_open(self.path)
+            if current == self.opened and not writer_ended:
                 return False
             self._attach()
             return True
@@ -256,11 +413,24 @@ def build_ladybug_driver(path: str, *, read_only: bool = False):
         async def close(self) -> None:
             # Release the file promptly: a writer waiting on the lock should not have to
             # wait for garbage collection.
+            closing, self.closed = not self.closed, True
+            if closing and not self.read_only:
+                try:
+                    connection = ladybug.Connection(self.db)
+                    try:
+                        mark_indexes_ready(connection)
+                    finally:
+                        connection.close()
+                except Exception as exc:
+                    # Still marked as writing, so the next open rebuilds or names setup.
+                    logger.warning("could not mark %s as cleanly closed: %s", self.path, exc)
             for handle in (self.client, self.db):
                 try:
                     handle.close()
                 except Exception:
                     continue
+            if self.open_lock is not None:
+                self.open_lock.release()
 
     return LadybugDriver(path, read_only=read_only)
 
@@ -282,7 +452,10 @@ def setup_main() -> None:
         print("dry run only; add --apply in a trusted network-enabled environment")
         return
 
-    setup_database(target, lock_timeout=args.lock_timeout)
+    try:
+        setup_database(target, lock_timeout=args.lock_timeout)
+    except RuntimeError as exc:
+        parser.exit(1, f"{exc}\n")
 
 
 def setup_database(
@@ -308,16 +481,29 @@ def setup_database(
 
     target.parent.mkdir(parents=True, exist_ok=True)
     with ladybug_path_lock(target, lock_timeout):
-        database = ladybug.Database(str(target))
+        # Install before the graph is opened. A write-ahead log left by an older engine asks
+        # for the extensions while the file opens, and a failed install must not leave the
+        # file changed to the new engine's format.
+        scratch = ladybug.Database(":memory:")
+        installer = ladybug.Connection(scratch)
+        try:
+            for extension in EXTENSIONS:
+                install_extension(installer, extension)
+        finally:
+            installer.close()
+            scratch.close()
+        database = _open_file(str(target), read_only=False)
         connection = ladybug.Connection(database)
         try:
             for extension in EXTENSIONS:
-                connection.execute(f"INSTALL {extension}")
                 connection.execute(f"LOAD EXTENSION {extension}")
                 say(f"{extension}: installed and loaded")
             connection.execute(SCHEMA_QUERIES)
-            created = ensure_indexes(connection)
+            created, rebuilt = prepare_indexes(connection)
+            mark_indexes_ready(connection)
             say("schema: ready")
+            if rebuilt:
+                say(f"full-text indexes rebuilt: {', '.join(rebuilt)}")
             say(f"full-text indexes created: {', '.join(created) or 'none (already present)'}")
         finally:
             connection.close()

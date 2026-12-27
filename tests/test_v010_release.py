@@ -7,7 +7,7 @@ import json
 import re
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -237,7 +237,7 @@ def test_a_retraction_retires_only_facts_no_other_episode_gives():
             uuid="gone",
             episodes=["e1"],
             group_id="example",
-            invalid_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            invalid_at=datetime(2026, 1, 1, tzinfo=UTC),
         ),
         SimpleNamespace(uuid="elsewhere", episodes=["e1"], group_id="other", invalid_at=None),
     ]
@@ -280,7 +280,7 @@ async def _graph_with_episodes(path: Path) -> dict[str, str]:
     from kg_mcp.ladybug import build_ladybug_driver
 
     driver = build_ladybug_driver(str(path), read_only=False)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     ids = {name: str(uuid.uuid4()) for name in ("mine", "other", "only", "shared")}
     try:
         nodes = [

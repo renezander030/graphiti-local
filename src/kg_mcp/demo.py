@@ -21,7 +21,7 @@ import json
 import os
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -88,7 +88,7 @@ async def _build(database: Path) -> int:
 
     payload = json.loads(_facts_path().read_text())
     driver = build_ladybug_driver(str(database), read_only=False)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     try:
         seen: dict[str, EntityNode] = {}
 

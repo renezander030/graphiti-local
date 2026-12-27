@@ -8,7 +8,7 @@ import json
 import os
 import uuid
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -137,8 +137,8 @@ def _timestamp(value: str, flag: str) -> str:
             f"{flag} must be an ISO date or datetime, got {value!r}", code=EXIT_REJECTED
         ) from exc
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    if parsed > datetime.now(timezone.utc) + FUTURE_TOLERANCE:
+        parsed = parsed.replace(tzinfo=UTC)
+    if parsed > datetime.now(UTC) + FUTURE_TOLERANCE:
         raise CommandError(
             f"{flag} {value} is in the future; a fact records what already happened",
             code=EXIT_REJECTED,
@@ -211,7 +211,7 @@ def _new_item(
     """The fields every queued item starts with; a malformed date is refused here."""
     item: dict[str, Any] = {
         "id": "proposal-" + uuid.uuid4().hex[:12],
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(UTC).isoformat(),
         "domain": domain,
         "fact_type": fact_type,
         "provenance": provenance,
@@ -300,7 +300,7 @@ def file_facts(
 
 def _approve(item: dict, *, by: str | None = None, at: str | None = None) -> None:
     """Approve an item, bound to the digest of the content approved; ``by`` names a rule."""
-    item.update(status="approved", decided_at=at or datetime.now(timezone.utc).isoformat())
+    item.update(status="approved", decided_at=at or datetime.now(UTC).isoformat())
     if by:
         item["decided_by"] = by
     item["approved_digest"] = content_digest(item)
@@ -401,7 +401,7 @@ def _decidable(item: dict, status: str) -> bool:
 def _human_set_status(ids: set[str], status: str, *, reason: str = "") -> dict[str, Any]:
     """Approve or reject. An approval is bound to the digest of the content it saw."""
     decided: set[str] = set()
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
 
     def decide(item: dict) -> bool:
         if item.get("id") not in ids or not _decidable(item, status):
@@ -512,7 +512,7 @@ def _claim(item: dict) -> bool:
             and queued.get("approved_digest") == item.get("approved_digest")
             and _binding_error(queued) is None
         ):
-            queued.setdefault("draining_at", datetime.now(timezone.utc).isoformat())
+            queued.setdefault("draining_at", datetime.now(UTC).isoformat())
             claimed = True
         return False
 
@@ -528,7 +528,7 @@ def _update(item_id: str, *, archive: bool = False, **fields: Any) -> None:
             return False
         item.update(fields)
         if archive:
-            item["drained_at"] = datetime.now(timezone.utc).isoformat()
+            item["drained_at"] = datetime.now(UTC).isoformat()
         return archive
 
     _rewrite(change)
