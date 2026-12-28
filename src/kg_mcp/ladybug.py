@@ -225,21 +225,37 @@ def index_problem(connection: Any, path: str) -> str | None:
     )
 
 
+def _engine_message(exc: BaseException, path: str) -> str:
+    """The engine's words without the graph's path, whose folders may be named ``wal``."""
+    return str(exc).replace(path, "")
+
+
 def _open_file(path: str, *, read_only: bool) -> Any:
     """Open the file; when its write-ahead log cannot be replayed, say how to keep the data."""
     ladybug = _alias_kuzu()
     try:
         return ladybug.Database(path, read_only=read_only)
     except Exception as exc:
-        message = str(exc)
+        message = _engine_message(exc, path)
         log = Path(f"{path}.wal")
         if "Failed to load library" in message:
             raise RuntimeError(
                 f"the write-ahead log of {path} needs Ladybug extensions that are not "
                 f"installed; run kg-ladybug-setup --database {path} --apply"
             ) from exc
+        if "checkpoint recovery is pending" in message:
+            from kg_mcp.write_lock import writer_is_open
+
+            if writer_is_open(path):
+                problem = f"a writer is saving the ladybug database {path}; try again in a moment"
+            else:
+                problem = (
+                    f"a writer stopped while it was saving the ladybug database {path}; "
+                    f"run kg-ladybug-setup --database {path} --apply to finish that"
+                )
+            raise RuntimeError(problem) from exc
         unreadable = isinstance(exc, MemoryError) or re.search(
-            r"\bWAL\b|checksum|bad_alloc|is inconsistent", message, re.I
+            r"(?<!\.)\bWAL\b|checksum|bad_alloc|is inconsistent", message, re.I
         )
         if unreadable and log.exists() and log.stat().st_size:
             # The engine reports some damaged logs as a failed memory allocation.
@@ -253,7 +269,7 @@ def _open_file(path: str, *, read_only: bool) -> Any:
                 f"uses this graph, rename the log to {log}.broken and keep it, then run "
                 f"kg-ladybug-setup --database {path} --apply. The graph then opens as of its "
                 "last checkpoint; what was written after that is missing and has to be "
-                f"ingested again with --no-resume. Cause: {message or type(exc).__name__}"
+                f"ingested again with --no-resume. Cause: {exc or type(exc).__name__}"
             ) from exc
         raise
 
@@ -264,7 +280,9 @@ def open_database(path: str, *, read_only: bool) -> tuple[Any, Any]:
     try:
         database = _open_file(path, read_only=read_only)
     except RuntimeError as exc:
-        message = str(exc)
+        if exc.__cause__ is not None:  # already explained by _open_file
+            raise
+        message = _engine_message(exc, path)
         if read_only and "READ ONLY" in message.upper():
             raise RuntimeError(f"ladybug database not found at {path}; {SETUP_HINT}") from exc
         if "lock" in message.lower():
@@ -342,6 +360,8 @@ def build_ladybug_driver(path: str, *, read_only: bool = False):
             # A second look, because a writer may close cleanly between opening the file
             # and asking whether that writer still lives.
             for last_look in (False, True):
+                # Before the open, so a commit made meanwhile counts as a change.
+                seen = signature(self.path)
                 database, connection = open_database(self.path, read_only=self.read_only)
                 try:
                     problem = self._prepare(database, connection)
@@ -357,9 +377,8 @@ def build_ladybug_driver(path: str, *, read_only: bool = False):
                 if not problem:
                     break
                 database.close()
-            self.db = database
-            self.opened = signature(self.path)
-            self.client = ladybug.AsyncConnection(self.db, max_concurrent_queries=1)
+            client = ladybug.AsyncConnection(database, max_concurrent_queries=1)
+            self.db, self.client, self.opened = database, client, seen
 
         def _prepare(self, database: Any, connection: Any) -> str | None:
             """Ready a writer's graph, or say why a reader's searches would miss facts."""
@@ -395,6 +414,9 @@ def build_ladybug_driver(path: str, *, read_only: bool = False):
             writer_ended = self.beside_writer and not writer_is_open(self.path)
             if current == self.opened and not writer_ended:
                 return False
+            # Until an attach succeeds, every call tries again: the old handle would answer
+            # without the records that made this one necessary.
+            self.opened = None
             self._attach()
             return True
 

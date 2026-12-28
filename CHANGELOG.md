@@ -25,8 +25,8 @@ defaults, imports, snapshots, reviews and restores.
   Ladybug 0.24 (`>=0.24.1,<0.25`).
 - A graph whose writer was killed while saving embeddings opens again with every saved
   record, and it can be read while a writer is running. Search is repaired by
-  `kg-ladybug-setup` or by the next writer; until then it reports the problem instead of
-  returning incomplete answers
+  `kg-ladybug-setup` or by the next writer; until then every request reports the problem
+  instead of returning incomplete answers, and a running server continues without a restart
   ([details](https://github.com/renezander030/graphiti-local/blob/main/docs/reference.md#after-a-writer-was-killed)).
 - When a graph's write-ahead log cannot be read, the error names the cause and the steps
   that keep your data.

@@ -227,11 +227,13 @@ other musl systems.
 ### After a writer was killed
 
 An ingest, restore or drain that is killed (`SIGKILL` or a crash) does not close
-the graph. The next `kg ask` or server request then stops with an error instead of
+the graph. Every `kg ask` and server request then stops with an error instead of
 returning incomplete answers, because the records saved last are missing from the search
 indexes. Run `kg-ladybug-setup --database PATH --apply` to rebuild them; the next ingest,
-restore or drain does the same by itself. While a writer is still running, readers keep
-working, but a search may not find the newest records until the writer has finished.
+restore or drain does the same by itself. A running server then answers again without a
+restart. While a writer is still running, readers keep
+working, but a search may not find the newest records until the writer has finished. A
+request at the very moment the writer saves its file can be asked to try again.
 
 If the error says that the write-ahead log cannot be read, the graph does not open at all.
 Ladybug 0.19 left such a log when it was killed while saving embeddings of about 512

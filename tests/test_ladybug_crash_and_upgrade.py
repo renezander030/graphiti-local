@@ -174,17 +174,157 @@ def test_the_next_writer_repairs_search_too(graph: Path, writer):
 
 
 def test_reader_beside_a_writer_works_and_notices_when_it_is_killed(graph: Path, writer):
-    from kg_mcp.ladybug import build_ladybug_driver
+    from kg_mcp.ladybug import build_ladybug_driver, setup_database
 
     reader = build_ladybug_driver(str(graph), read_only=True)
     try:
         assert asyncio.run(count(reader)) == 3 + 21
         assert reader.reopen_if_changed() is False
         _kill(writer)
-        with pytest.raises(RuntimeError, match="kg-ladybug-setup"):
-            reader.reopen_if_changed()
+        for _ in range(3):
+            with pytest.raises(RuntimeError, match="kg-ladybug-setup"):
+                reader.reopen_if_changed()
+        setup_database(graph, quiet=True)
+        assert reader.reopen_if_changed() is True
+        assert asyncio.run(find(reader, "Hamburg")) == ["Hamburg"]
+        assert reader.reopen_if_changed() is False
     finally:
         asyncio.run(reader.close())
+
+
+def test_running_server_refuses_until_setup_and_needs_no_restart(graph: Path, writer, monkeypatch):
+    import graphiti_core.embedder.openai as openai_embedder
+    from test_v05_multi_user import _call
+
+    from kg_mcp.config import Settings
+    from kg_mcp.ladybug import setup_database
+    from kg_mcp.server import create_server
+
+    class Unrelated(openai_embedder.OpenAIEmbedder):
+        """Close to no stored vector, so only the full-text index can find a name."""
+
+        async def create(self, input_data):
+            return [1.0, -1.0] * (WIDTH // 2)
+
+    monkeypatch.setattr(openai_embedder, "OpenAIEmbedder", Unrelated)
+    settings = Settings.model_validate(
+        {
+            "graph": {"groups": ["example"]},
+            "database": {"provider": "ladybug", "ladybug": {"path": str(graph)}},
+            "llm": {"model": "test", "api_key": "test"},
+            "embedder": {"model": "nomic-embed-text", "dimensions": WIDTH, "api_key": "test"},
+        }
+    )
+    server = create_server(settings)
+
+    async def scenario():
+        async with server.settings.lifespan(server):
+            assert "error" not in await _call(server, "search_nodes", {"query": "Lisbon"})
+            _kill(writer)
+            for _ in range(3):
+                answer = await _call(server, "search_nodes", {"query": "Hamburg"})
+                assert "kg-ladybug-setup" in answer["error"]
+            setup_database(graph, quiet=True)
+            return await _call(server, "search_nodes", {"query": "Hamburg"})
+
+    answer = asyncio.run(scenario())
+    assert "Hamburg" in [node["name"] for node in answer["nodes"]]
+
+
+def test_reader_keeps_trying_after_an_open_failed(graph: Path, monkeypatch):
+    """Whatever stopped the reopening, the old handle must not answer afterwards."""
+    from kg_mcp import ladybug as adapter
+
+    reader = adapter.build_ladybug_driver(str(graph), read_only=True)
+    try:
+        driver = adapter.build_ladybug_driver(str(graph))
+        asyncio.run(save_city(driver, "Porto"))
+        asyncio.run(driver.close())
+        with monkeypatch.context() as patch:
+
+            def unreadable(path, *, read_only):
+                raise RuntimeError("IO exception: Cannot open file: Permission denied")
+
+            patch.setattr(adapter, "_open_file", unreadable)
+            for _ in range(3):
+                with pytest.raises(RuntimeError, match="Permission denied"):
+                    reader.reopen_if_changed()
+        assert reader.reopen_if_changed() is True
+        assert asyncio.run(find(reader, "Porto")) == ["Porto"]
+    finally:
+        asyncio.run(reader.close())
+
+
+def test_a_commit_while_the_reader_opens_is_not_missed(graph: Path, monkeypatch):
+    from kg_mcp import ladybug as adapter
+
+    look = adapter.missing_indexes
+
+    def commit_meanwhile(connection):
+        found = look(connection)
+        monkeypatch.setattr(adapter, "missing_indexes", look)
+        driver = adapter.build_ladybug_driver(str(graph))
+        asyncio.run(save_city(driver, "Porto"))
+        asyncio.run(driver.close())
+        return found
+
+    monkeypatch.setattr(adapter, "missing_indexes", commit_meanwhile)
+    reader = adapter.build_ladybug_driver(str(graph), read_only=True)
+    try:
+        reader.reopen_if_changed()
+        assert asyncio.run(count(reader)) == 3 + 1
+    finally:
+        asyncio.run(reader.close())
+
+
+def test_an_unfinished_save_names_setup_only_when_the_writer_is_gone(tmp_path: Path, monkeypatch):
+    import ladybug
+
+    from kg_mcp import ladybug as adapter
+    from kg_mcp.write_lock import hold_open_lock
+
+    def pending(*args, **kwargs):
+        raise RuntimeError(
+            "Runtime exception: Cannot open database in read-only mode while checkpoint "
+            "recovery is pending."
+        )
+
+    path = tmp_path / "graph.ladybug"
+    monkeypatch.setattr(ladybug, "Database", pending)
+    lock = hold_open_lock(path)
+    with pytest.raises(RuntimeError, match=r"is saving.*try again"):
+        adapter.open_database(str(path), read_only=True)
+    lock.release()
+    with pytest.raises(RuntimeError, match=r"stopped while it was saving.*kg-ladybug-setup"):
+        adapter.open_database(str(path), read_only=True)
+
+
+@pytest.mark.parametrize("folder", ["graphs", "wal", "blocks"])
+def test_a_failed_open_names_its_real_cause_in_any_folder(tmp_path: Path, monkeypatch, folder):
+    """Renaming a healthy log loses records, so only a damaged one may ask for that."""
+    import ladybug
+
+    from kg_mcp import ladybug as adapter
+
+    path = tmp_path / folder / "graph.ladybug"
+    path.parent.mkdir()
+    log = Path(f"{path}.wal")
+    log.write_bytes(b"records")
+    for text, expected in (
+        (f"IO exception: Cannot open file {log}: Permission denied", "Permission denied"),
+        (f"IO exception: Cannot open file {path}: Permission denied", "Permission denied"),
+        (f"IO exception: Could not set lock on file : {path}", "another process holds"),
+        (f"Runtime exception: Cannot replay WAL {log}: damaged", "rename the log"),
+    ):
+
+        def fail(*args, text=text, **kwargs):
+            raise RuntimeError(text)
+
+        monkeypatch.setattr(ladybug, "Database", fail)
+        with pytest.raises(RuntimeError) as stopped:
+            adapter.open_database(str(path), read_only=True)
+        assert expected in str(stopped.value)
+        assert ("rename the log" in str(stopped.value)) == (expected == "rename the log")
 
 
 @pytest.mark.parametrize("state", ["", "graphiti-local full-text 0 ready"])
