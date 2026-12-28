@@ -673,12 +673,11 @@ async def stage_extraction(
 
         decision_template = create_decision_template(destination)
 
-    review_flags = ""
+    promote = ["kg-ingest", str(destination), "--restore"]
     if decision_template is not None:
-        review_flags = (
-            f" --review-decisions {shlex.quote(decision_template['output'])}"
-            f" --approved-output {shlex.quote(str(default_approved_path(destination)))}"
-        )
+        promote += ["--review-decisions", decision_template["output"]]
+        promote += ["--approved-output", str(default_approved_path(destination))]
+    promote += ["--group", domain, "--apply"]
 
     return {
         "staged": True,
@@ -688,11 +687,7 @@ async def stage_extraction(
         "failed": extraction["failed"],
         "review_snapshot": snapshot,
         "review_decisions": decision_template,
-        "promote": (
-            f"kg-ingest {shlex.quote(str(destination))} --restore "
-            f"{review_flags.strip()} "
-            f"--group {shlex.quote(domain)} --apply"
-        ).replace("  ", " "),
+        "promote": shlex.join(promote),
     }
 
 

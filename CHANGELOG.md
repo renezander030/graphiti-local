@@ -33,6 +33,7 @@ defaults, imports, snapshots, reviews and restores.
 - A graph opened through a symbolic link shows every saved record after a writer was killed.
 - `kg-ladybug-setup` names the extension it could not install, the Ladybug version and
   what to do, instead of ending in a traceback.
+- Commands that are printed for copying work for paths with spaces and quotes.
 - `kg doctor` waits up to 120 seconds for the first embedding, because a freshly pulled
   model has to load first; before, a slow first load failed the documented setup.
 

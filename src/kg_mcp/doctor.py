@@ -193,6 +193,8 @@ def check_database(settings: Settings) -> dict[str, str]:
         except Exception as exc:
             return _check("database", FAIL, f"neo4j {uri}: {exc}")
         return _check("database", OK, f"neo4j reachable at {uri}")
+    from kg_mcp.ladybug import inspect_database, setup_command
+
     # Resolve so the message names a real path; a relative path is read from the
     # working directory, which is rarely what the reader assumes.
     path = Path(settings.database.ladybug.path).expanduser().resolve()
@@ -201,10 +203,8 @@ def check_database(settings: Settings) -> dict[str, str]:
             "database",
             WARN,
             f"ladybug database not created yet at {path}; "
-            f"run kg-ladybug-setup --database {path} --apply",
+            f"run {setup_command(path)}",
         )
-    from kg_mcp.ladybug import inspect_database
-
     try:
         report = inspect_database(settings.database.ladybug.path)
     except Exception as exc:
@@ -214,7 +214,7 @@ def check_database(settings: Settings) -> dict[str, str]:
             "database",
             FAIL,
             f"ladybug extension(s) not installed: {', '.join(report['missing_extensions'])}; "
-            f"run kg-ladybug-setup --database {path} --apply",
+            f"run {setup_command(path)}",
         )
     if report["missing_indexes"]:
         # Without these every search fails with a Binder exception; the setup command
@@ -223,7 +223,7 @@ def check_database(settings: Settings) -> dict[str, str]:
             "database",
             FAIL,
             f"ladybug full-text index(es) missing: {', '.join(report['missing_indexes'])}; "
-            f"run kg-ladybug-setup --database {path} --apply",
+            f"run {setup_command(path)}",
         )
     if report["index_problem"]:
         return _check("database", FAIL, report["index_problem"])

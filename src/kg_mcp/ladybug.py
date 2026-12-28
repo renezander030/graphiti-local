@@ -18,6 +18,7 @@ import hashlib
 import logging
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,11 @@ SETUP_HINT = "run kg-ladybug-setup --database PATH --apply"
 INDEX_READY = "graphiti-local full-text 1 ready"
 INDEX_WRITING = "graphiti-local full-text 1 writing"
 _INDEX_STATEMENT = re.compile(r"CREATE_FTS_INDEX\('([^']+)',\s*'([^']+)'")
+
+
+def setup_command(path: str | Path) -> str:
+    """The command that prepares or repairs this graph, ready to paste into a shell."""
+    return f"kg-ladybug-setup --database {shlex.quote(str(path))} --apply"
 
 
 def _alias_kuzu() -> Any:
@@ -89,7 +95,7 @@ def extension_status(database: str | Path | None = None) -> dict[str, Any]:
         "installed": [name for name in EXTENSIONS if name not in missing],
         "missing": missing,
         "ok": not missing,
-        "fix": f"kg-ladybug-setup --database {target} --apply" if missing else None,
+        "fix": setup_command(target) if missing else None,
     }
 
 
@@ -213,7 +219,7 @@ def index_problem(connection: Any, path: str) -> str | None:
     state = index_state(connection)
     if state == INDEX_READY:
         return None
-    fix = f"run kg-ladybug-setup --database {path} --apply to rebuild its search indexes"
+    fix = f"run {setup_command(path)} to rebuild its search indexes"
     if state == INDEX_WRITING:
         return (
             f"a writer stopped without closing the ladybug database {path}, so searches would "
@@ -284,7 +290,7 @@ def graph_file(path: str | Path) -> str:
             f"{given} is a link to {real}, but records are waiting in the log {stray} beside "
             f"the link. Stop every program that uses this graph and copy {real} and every "
             f"file named {real}.* or {given}.* to another folder. If there is no {real}.wal, "
-            f"move the log there, then run kg-ladybug-setup --database {real} --apply"
+            f"move the log there, then run {setup_command(real)}"
         )
     return real
 
@@ -307,7 +313,7 @@ def _explain(exc: Exception, path: str) -> str | None:
     from kg_mcp.write_lock import writer_is_open, writer_may_be_open
 
     message = _without_advice(str(exc), path)
-    setup = f"run kg-ladybug-setup --database {path} --apply"
+    setup = f"run {setup_command(path)}"
     if message.startswith(_NOT_FOUND):
         return f"ladybug database not found at {path}; {SETUP_HINT}"
     if message.startswith(_EXTENSION):
