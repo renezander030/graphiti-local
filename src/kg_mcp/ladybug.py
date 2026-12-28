@@ -233,16 +233,37 @@ _LOCKED = "IO exception: Could not set lock on file : "
 _PENDING = (
     "Runtime exception: Cannot open database in read-only mode while checkpoint recovery is pending"
 )
+_NOT_REPLAYED = "Runtime exception: Cannot replay WAL "
 _DAMAGED = re.compile(
-    r"Runtime exception: Cannot replay WAL .*\.wal: (?:the record at byte \d+|the WAL header) "
-    r"is damaged and intact records follow it, so it is not a torn tail",
-    re.S,
+    r"\.wal: (?:the record at byte \d+|the WAL header) "
+    r"is damaged and intact records follow it, so it is not a torn tail"
 )
 # The engine also fails this way on some logs, among them logs of killed 0.19 writers.
 _NO_MEMORY = "std::bad_alloc"
-# What the engine suggests next cannot be undone: cut the log, or create the graph anew.
-_ENGINE_ADVICE = re.compile(
-    r" To open the database without the transactions .*|, please recreate it.*", re.S
+# Messages that end in advice nobody can undo: cut the log, delete it, or create the graph
+# anew. Each is the engine's beginning, the graph's path, and the engine's words after it, in
+# which the advice stands between the two groups.
+_NO_HEADER = re.compile(
+    r"( but no valid database header\. The database is corrupted), please recreate it(\.)"
+)
+_WITH_ADVICE = (
+    (
+        _NOT_REPLAYED,
+        re.compile(
+            r"(\.wal(?:\.checkpoint)?: .*?) To open the database without the transactions from "
+            r"that point on, truncate the WAL to \d+ bytes\.(.*)",
+            re.S,
+        ),
+    ),
+    (
+        "Runtime exception: Database ID for temporary file '",
+        re.compile(
+            r"((?:\.[a-z]+)+' does not match the current database\..*?) If it is safe to do so, "
+            r"please delete this file and restart the database\.()"
+        ),
+    ),
+    ("Runtime exception: Found a shadow file for database ", _NO_HEADER),
+    ("Runtime exception: Found checkpoint recovery artifacts for database ", _NO_HEADER),
 )
 _NOT_DOWNLOADABLE = "IO exception: HTTP Returns: 404,"
 
@@ -268,19 +289,32 @@ def graph_file(path: str | Path) -> str:
     return real
 
 
-def _explain(exc: Exception, path: str) -> str | None:
-    """What a failed open means and what to do, or ``None`` when the engine's words stand.
+def _without_advice(message: str, path: str) -> str:
+    """The engine's message without its irreversible advice; any other text as it is.
 
-    The engine's cause is kept without its own advice.
+    Only what stands after the graph's path is looked at, so the path decides nothing.
     """
+    for beginning, words in _WITH_ADVICE:
+        if message.startswith(beginning + path):
+            found = words.fullmatch(message, len(beginning + path))
+            if found:
+                return beginning + path + found[1] + found[2]
+    return message
+
+
+def _explain(exc: Exception, path: str) -> str | None:
+    """What a failed open means and what to do, or ``None`` when the engine's words stand."""
     from kg_mcp.write_lock import writer_is_open, writer_may_be_open
 
-    message = _ENGINE_ADVICE.sub("", str(exc))
+    message = _without_advice(str(exc), path)
     setup = f"run kg-ladybug-setup --database {path} --apply"
     if message.startswith(_NOT_FOUND):
         return f"ladybug database not found at {path}; {SETUP_HINT}"
     if message.startswith(_EXTENSION):
-        return f"the log of {path} needs Ladybug extensions that are not installed; {setup}"
+        return (
+            f"the log of {path} needs Ladybug extensions that are not installed; {setup}. "
+            f"Cause: {message}"
+        )
     if message.startswith(_LOCKED):
         return (
             f"another process holds {path} open for writing (an ingest, a drain or a "
@@ -295,7 +329,9 @@ def _explain(exc: Exception, path: str) -> str | None:
         )
     no_memory = isinstance(exc, MemoryError) or message == _NO_MEMORY
     log = Path(f"{path}.wal")
-    if not (_DAMAGED.match(message) or (no_memory and log.exists() and log.stat().st_size)):
+    known = _NOT_REPLAYED + path
+    damaged = message.startswith(known) and _DAMAGED.match(message, len(known))
+    if not (damaged or (no_memory and log.exists() and log.stat().st_size)):
         return None if message == str(exc) else message
     cause = f"Cause: {message or type(exc).__name__}"
     if writer_may_be_open(path):
@@ -325,8 +361,10 @@ def _open_file(path: str, *, read_only: bool) -> Any:
         explained = _explain(exc, path)
         if explained is None:
             raise
-        # Not shown in a traceback, because of its advice; still there as ``__context__``.
-        raise RuntimeError(explained) from None
+        if _without_advice(str(exc), path) != str(exc):
+            # A traceback would show the advice; the full text is still in ``__context__``.
+            raise RuntimeError(explained) from None
+        raise RuntimeError(explained) from exc
 
 
 def open_database(path: str, *, read_only: bool) -> tuple[Any, Any]:

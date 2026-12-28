@@ -231,12 +231,13 @@ SIMULATED = [
     (RuntimeError("Runtime exception: Cannot recover checkpoint WAL /g.wal: shadow file /g.shadow "
                   "is missing. Do not delete the WAL or shadow files; they hold committed pages."),
      "Do not delete the WAL"),
-    (RuntimeError("Runtime exception: Cannot replay WAL /g.wal: the record at byte 9 matches its "
-                  "checksum but cannot be replayed, so it is not a torn tail. The WAL is kept. "
+    (RuntimeError("Runtime exception: Cannot replay WAL {path}.wal: the record at byte 9 matches "
+                  "its checksum but cannot be replayed, so it is not a torn tail. The WAL is kept. "
                   "To open the database without the transactions from that point on, truncate "
                   "the WAL to 9 bytes. Error: x"), "matches its"),
-    (RuntimeError("Runtime exception: Found a shadow file for database /g but no valid database "
-                  "header. The database is corrupted, please recreate it."), "is corrupted"),
+    (RuntimeError("Runtime exception: Found a shadow file for database {path} but no valid "
+                  "database header. The database is corrupted, please recreate it."),
+     "is corrupted"),
     (RuntimeError("Something about a lock, a WAL checksum and READ ONLY 404"), "Something about"),
 ]
 
@@ -251,8 +252,8 @@ def test_simulated_errors(named, monkeypatch, living):
     try:
         for error, expected in SIMULATED:
 
-            def fail(*args, error=error, **kwargs):
-                raise error
+            def fail(path, *args, error=error, **kwargs):
+                raise type(error)(str(error).replace("{path}", path))
 
             with monkeypatch.context() as patch:
                 patch.setattr(ladybug, "Database", fail)
@@ -375,3 +376,161 @@ def test_a_log_beside_a_link_is_named_not_passed_over(tmp_path: Path, empty_grap
         adapter.setup_database(link, quiet=True)
     Path(f"{link}.wal").rename(f"{path}.wal")
     assert _records(str(link)) == SAVED
+
+
+RECREATE = ", please recreate it"
+TRUNCATE = (
+    " To open the database without the transactions from that point on, "
+    "truncate the WAL to 9 bytes."
+)
+DELETE = " If it is safe to do so, please delete this file and restart the database."
+# (folder, file): the engine's advice, whole or in part, also around a line break.
+ADVICE_NAMES = [
+    ("plain", f"cause{RECREATE}"),
+    (f"folder{RECREATE}.", "graph.ladybug"),
+    ("plain too", f"graph{TRUNCATE}"),
+    (f"folder{TRUNCATE}", "graph.ladybug"),
+    (" To open the database without the transactions ", f"graph{DELETE}"),
+    (f"two\nlines{TRUNCATE}", f"graph\n{RECREATE}."),
+    (".wal: the record at byte 1 is damaged and intact records follow it, so it", "x.wal: y"),
+]
+
+
+@pytest.fixture(params=ADVICE_NAMES, ids=range(len(ADVICE_NAMES)))
+def advised(request, tmp_path: Path, empty_graph: Path) -> Path:
+    folder, name = request.param
+    path = tmp_path / folder / name
+    path.parent.mkdir()
+    shutil.copy(empty_graph, path)
+    return path
+
+
+def _failure(path: Path, *, read_only: bool) -> BaseException:
+    with pytest.raises((RuntimeError, MemoryError)) as stopped:
+        adapter._open_file(adapter.graph_file(path), read_only=read_only)
+    return stopped.value
+
+
+def _shown(error: BaseException, path: Path) -> str:
+    """Everything a traceback prints, without the path, whose name is the user's own."""
+    import traceback
+
+    return "".join(traceback.format_exception(error)).replace(str(path), "PATH")
+
+
+@needs_permissions
+def test_a_path_with_advice_and_no_permission(advised: Path):
+    for read_only in (True, False):
+        advised.chmod(0)
+        error = _failure(advised, read_only=read_only)
+        advised.chmod(0o644)
+        assert str(error) == f"IO exception: Cannot open file {advised}: Permission denied"
+
+
+def test_a_path_with_advice_beside_a_writer(advised: Path):
+    writer = _writer(advised)
+    try:
+        assert _records(str(advised)) == SAVED
+        error = _failure(advised, read_only=False)
+        assert str(error).startswith(f"another process holds {advised} open for writing")
+        # Nothing was cut, so the engine's own words are still chained and shown.
+        assert f"file : {advised} (Lock is held by PID {writer.pid})" in str(error.__cause__)
+        _damage(advised)
+        error = _failure(advised, read_only=True)
+        assert str(error).startswith(f"the graph {advised} does not open now")
+        assert "Checksum verification failed" in str(error)
+        assert "truncate the WAL" not in _shown(error, advised)
+    finally:
+        _kill(writer)
+    for read_only in (True, False):
+        error = _failure(advised, read_only=read_only)
+        assert f"copy {advised} and {advised}.wal together" in str(error)
+        assert f"Cannot replay WAL {advised}.wal: the record at byte" in str(error)
+        assert "Checksum verification failed" in str(error)
+        assert "truncate the WAL" not in _shown(error, advised)
+        assert "truncate the WAL" in str(error.__context__).replace(str(advised), "")
+
+
+def test_a_path_with_advice_and_an_unknown_error(advised: Path, monkeypatch):
+    import ladybug
+
+    advised.unlink()
+    advised.mkdir()
+    for read_only in (True, False):
+        error = _failure(advised, read_only=read_only)
+        assert str(error) == f"Runtime exception: Database path cannot be a directory: {advised}"
+    text = f"Runtime exception: Something new about {advised}{TRUNCATE}{RECREATE}. Why: x"
+
+    def fail(*args, **kwargs):
+        raise RuntimeError(text)
+
+    monkeypatch.setattr(ladybug, "Database", fail)
+    assert str(_failure(advised, read_only=True)) == text
+
+
+def test_a_log_of_another_graph_is_not_to_be_deleted(advised: Path):
+    """Real: the graph file was replaced by a new one while its log was left."""
+    _kill(_writer(advised))
+    advised.write_bytes(b"")
+    for read_only in (True, False):
+        error = _failure(advised, read_only=read_only)
+        assert f"temporary file '{advised}.wal' does not match" in str(error)
+        assert "please delete" not in _shown(error, advised)
+        assert "please delete" in str(error.__context__).replace(str(advised), "")
+
+
+@pytest.mark.parametrize("what", ["a shadow file", "checkpoint recovery artifacts"])
+def test_a_graph_without_header_is_not_to_be_recreated(advised: Path, monkeypatch, what):
+    """Simulated: both messages are in the engine, but no file made it give them."""
+    import ladybug
+
+    start = f"Runtime exception: Found {what} for database {advised} but no valid database header."
+
+    def fail(*args, **kwargs):
+        raise RuntimeError(f"{start} The database is corrupted, please recreate it.")
+
+    monkeypatch.setattr(ladybug, "Database", fail)
+    error = _failure(advised, read_only=True)
+    assert str(error) == f"{start} The database is corrupted."
+    assert "recreate" not in _shown(error, advised)
+
+
+def test_a_missing_library_keeps_its_cause(advised: Path, monkeypatch):
+    import ladybug
+
+    cause = f"IO exception: Failed to load library: {advised}/libfts which is needed: Why"
+
+    def fail(*args, **kwargs):
+        raise RuntimeError(cause)
+
+    monkeypatch.setattr(ladybug, "Database", fail)
+    error = _failure(advised, read_only=True)
+    assert "kg-ladybug-setup" in str(error) and str(error).endswith(f"Cause: {cause}")
+
+
+async def test_an_mcp_answer_keeps_the_cause_and_drops_the_advice(tmp_path: Path, empty_graph):
+    from kg_mcp.config import Settings
+    from kg_mcp.server import create_server
+
+    folder = tmp_path / f"graphs{RECREATE}"
+    settings = Settings.model_validate(
+        {
+            "graph": {"groups": ["example"], "workspace_dir": str(tmp_path / "ws")},
+            "database": {
+                "provider": "ladybug",
+                "ladybug": {"layout": "per-group", "directory": str(folder)},
+            },
+            "llm": {"model": "test", "api_key": "test"},
+            "embedder": {"model": "test", "api_key": "test", "api_url": "http://127.0.0.1:9/v1"},
+        }
+    )
+    path = Path(settings.database.ladybug.path_for("example"))
+    path.parent.mkdir()
+    shutil.copy(empty_graph, path)
+    _kill(_writer(path))
+    _damage(path)
+    server = create_server(settings)
+    async with server.settings.lifespan(server):
+        answer = await server._tool_manager.call_tool("search_nodes", {"query": "x"})
+    assert f"copy {path} and {path}.wal together" in answer["error"]
+    assert "truncate the WAL" not in answer["error"]
