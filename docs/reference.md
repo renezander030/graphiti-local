@@ -189,6 +189,83 @@ and the MCP search tools read one group per call; `kg status`, `kg edge`,
 `get_entity_edge` and `get_status` visit every group file the caller may read. Tokens
 may be scoped to a subset of groups in this layout.
 
+### Upgrading an embedded graph
+
+This applies to graphs made with Ladybug 0.19, used by graphiti-local 0.12 and earlier.
+Version 0.13 uses Ladybug 0.24. The first time the new version opens the graph for writing
+it changes the file, and the old version cannot open it afterwards. The search indexes
+have to be rebuilt once, because the new version does not find words with letters such as
+ö or é in the old ones. Until that is done, searches stop with an error that names the
+setup command.
+
+1. Let any ingest or drain finish and stop the server.
+2. With the old version still installed, save a snapshot of every group:
+
+   ```bash
+   kg export --output ./before-upgrade.jsonl
+   ```
+
+   It holds the entities, facts and episodes without their embeddings;
+   [a restore](#portability) computes those again.
+3. Upgrade graphiti-local. It now needs Python 3.11 or newer.
+4. Install the new extensions and rebuild the search indexes. In the per-group layout, run
+   this for each group file:
+
+   ```bash
+   kg-ladybug-setup --database "$KG_LADYBUG_PATH" --apply
+   ```
+
+   If this is interrupted, run it again.
+
+The upgrade and the embedded graph are tested on Linux amd64 only. Ladybug also offers its
+extensions for Linux arm64, macOS and Windows amd64, but setup is untested there. On
+Windows, crashes of the full-text extension were reported for Ladybug 0.21
+([report](https://github.com/LadybugDB/ladybug/issues/1249)) and the report is still open,
+so do not rely on Windows yet. There are no extensions for Windows arm64 or for Alpine and
+other musl systems.
+
+### After a writer was killed
+
+An ingest, restore or drain that is killed (`SIGKILL` or a crash) does not close
+the graph. Every `kg ask` and server request then stops with an error instead of
+returning incomplete answers, because the records saved last are missing from the search
+indexes. Run `kg-ladybug-setup --database PATH --apply` to rebuild them; the next ingest,
+restore or drain does the same by itself. A running server then answers again without a
+restart. While a writer is still running, readers keep
+working, but a search may not find the newest records until the writer has finished. A
+request at the very moment the writer saves its file can be asked to try again.
+
+If the error says that the write-ahead log cannot be read, the graph does not open at all.
+Ladybug 0.19 left such a log when it was killed while saving embeddings of about 512
+numbers or more. To get the graph back:
+
+1. Stop every program that uses the graph.
+2. Copy `graph.ladybug` and `graph.ladybug.wal` together to another folder.
+3. Rename `graph.ladybug.wal` to `graph.ladybug.wal.broken`. Keep it; do not delete it.
+4. Run `kg-ladybug-setup --database PATH --apply`.
+
+The graph then opens as of its last checkpoint, usually the last time a writer closed it
+normally. Everything saved after that is missing. Ingest that input again with
+`--no-resume`, because the resume ledger already lists it as done. To undo the steps, stop
+every program again and put both copies back. That also drops what was written since, so
+save it with `kg export` first. The steps need a folder you can write to; otherwise use them
+on the copies in another folder.
+
+The error gives these steps only when the log is damaged, or when memory ran out while a log
+was waiting. In the second case the log can be healthy, so free memory and try again first.
+While a program has the graph open for writing, or when that cannot be found out, the error
+asks you to wait for that program or to stop it instead. If none is running and the message
+stays, the steps above are safe because of the copies.
+
+A graph file may be a link; the log is always kept beside the real file. If an earlier
+version left a log beside the link, the error names it instead of opening the graph without
+its records.
+
+A power cut is different: one that hits while the database writes a checkpoint can lose
+records that were already saved
+([open report](https://github.com/LadybugDB/ladybug/issues/2038)). Keep snapshots from
+`kg export` for that case.
+
 ### Library use
 
 These helpers work from a database path and need no configuration file:

@@ -1,23 +1,76 @@
 # Changelog
 
-## Unreleased
-
 ## 0.13.0
 
-- Create a missing stable episode identity before extraction when the pinned core requires an existing episode, preserving import retries and graph-group routing.
+New installs work again, a graph survives a killed writer, and nine fixes cover model
+defaults, imports, snapshots, reviews and restores.
 
-- Refuse UUID-only review decisions over ambiguous facts from multiple groups; export those groups separately ([group-isolation contract](https://github.com/renezander030/graphiti-local/pull/5)).
+### Before you upgrade
 
-- Preserve record kind and group when collecting snapshot records that share a UUID ([group-isolation contract](https://github.com/renezander030/graphiti-local/pull/5)).
+- **Python 3.11 or newer is required**, because Ladybug 0.24 requires it.
+- **The upgrade of an embedded graph is one-way, so export first.** Your graph keeps its
+  data, but the first time this version opens it for writing it changes the file, and the
+  old version cannot open it afterwards. Before upgrading, save a snapshot with
+  `kg export --output ./before-upgrade.jsonl`; after upgrading, run
+  `kg-ladybug-setup --database PATH --apply` once for each graph file. It installs the new
+  extensions and rebuilds the search indexes. Until then, searches stop with an error that
+  names this command
+  ([upgrade steps](https://github.com/renezander030/graphiti-local/blob/main/docs/reference.md#upgrading-an-embedded-graph)).
+- **Tested on Linux amd64 only**, not on Mac, Windows or arm Linux.
 
-- Migrate extraction and opt-in OpenAI reranking defaults to GPT-6 Luna with compatible request parameters and numeric relevance scoring ([reference](https://github.com/getzep/graphiti/pull/2275)).
+### Installation and the embedded graph
 
-- Refuse null and structured names or bodies in JSON and JSONL imports ([reference](https://github.com/renezander030/graphiti-local/blob/main/src/kg_mcp/ingest.py)).
-- Disambiguate resume keys with embedded separators while retaining existing normal keys ([reference](https://github.com/renezander030/graphiti-local/blob/main/src/kg_mcp/gates.py)).
-- Use a unique temporary write probe so preflight preserves existing workspace files ([reference](https://github.com/renezander030/graphiti-local/blob/main/src/kg_mcp/export.py)).
-- Bind reviews of legacy snapshots to their actual fact content ([reference](https://github.com/renezander030/graphiti-local/blob/main/src/kg_mcp/review.py)).
-- Reject duplicate snapshot records and target-group collisions before replay ([reference](https://github.com/mem0ai/mem0/issues/7879)).
-- Check restored Neo4j edge endpoints only within the selected group ([reference](https://github.com/getzep/graphiti/issues/2254)).
+- A new install works again. The search extensions for Ladybug 0.19 are no longer all
+  offered for download, so setup and the container build stopped. This release uses
+  Ladybug 0.24 (`>=0.24.1,<0.25`).
+- A graph whose writer was killed while saving embeddings opens again with every saved
+  record, and it can be read while a writer is running. Search is repaired by
+  `kg-ladybug-setup` or by the next writer; until then every request reports the problem
+  instead of returning incomplete answers, and a running server continues without a restart
+  ([details](https://github.com/renezander030/graphiti-local/blob/main/docs/reference.md#after-a-writer-was-killed)).
+- When a graph's write-ahead log is damaged, the error says so and gives steps that can be
+  undone. While a program may still be writing to the graph, it asks you to wait instead.
+- A graph opened through a symbolic link shows every saved record after a writer was killed.
+- `kg-ladybug-setup` names the extension it could not install, the Ladybug version and
+  what to do, instead of ending in a traceback.
+- Commands that are printed for copying work for paths with spaces and quotes.
+- `kg doctor` waits up to 120 seconds for the first embedding, because a freshly pulled
+  model has to load first; before, a slow first load failed the documented setup.
+
+### Models
+
+- Extraction and the opt-in OpenAI reranker now default to GPT-6 Luna, with request
+  parameters it accepts and numeric relevance scores. A model set in your configuration
+  stays as it is ([reference](https://github.com/getzep/graphiti/pull/2275)).
+
+### Imports
+
+- The first import into a new graph works: an episode with a stable identity is created
+  before extraction when the pinned core expects it to exist. Retries and group routing
+  are unchanged.
+- JSON and JSONL records whose name or body is null or structured are refused
+  ([reference](https://github.com/renezander030/graphiti-local/blob/main/src/kg_mcp/ingest.py)).
+- Two different records can no longer share one resume key when their fields contain the
+  separator character. Existing normal keys stay valid
+  ([reference](https://github.com/renezander030/graphiti-local/blob/main/src/kg_mcp/ingest.py)).
+- `kg doctor` tests write access with a temporary file of its own, so it no longer removes
+  a file of yours that has the same name
+  ([reference](https://github.com/renezander030/graphiti-local/blob/main/src/kg_mcp/doctor.py)).
+
+### Snapshots, reviews and restores
+
+- Snapshot exports keep records of different kinds or groups that share a UUID
+  ([group isolation](https://github.com/renezander030/graphiti-local/pull/5)).
+- A review decision that names only a UUID is refused when several groups have a fact with
+  that UUID; export those groups separately
+  ([group isolation](https://github.com/renezander030/graphiti-local/pull/5)).
+- Reviews of snapshots from older versions are tied to the actual content of each fact
+  ([reference](https://github.com/renezander030/graphiti-local/blob/main/src/kg_mcp/review.py)).
+- Snapshots with duplicate records, or records that collide in the target group, are
+  refused before anything is written ([reference](https://github.com/mem0ai/mem0/issues/7879)).
+- A restore to Neo4j connects facts only to entities of the selected group
+  ([reference](https://github.com/getzep/graphiti/issues/2254)).
+
 ## 0.12.0
 
 - Stop application-level retries after terminal model-provider HTTP 400, 401, 403,

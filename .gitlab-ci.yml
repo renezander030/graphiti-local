@@ -1,0 +1,46 @@
+# The same checks as .github/workflows/ci.yml and container.yml, so what GitHub refuses fails
+# here first. A step added there is added here.
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_OPEN_MERGE_REQUESTS'
+      when: never
+    - when: always
+
+default:
+  tags: [ci]
+  timeout: 10 minutes
+  before_script:
+    # uv brings Python 3.12, as on GitHub, whatever Python the machine has.
+    - tools="$(mktemp -d)"
+    - trap 'rm -rf "$tools"' EXIT
+    - curl --fail --silent --show-error --location --retry 3 https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz --output "$tools/uv.tar.gz"
+    - printf '%s  %s\n' '5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9' "$tools/uv.tar.gz" | sha256sum --check
+    - tar -xzf "$tools/uv.tar.gz" -C "$tools" --strip-components=1
+    - export PATH="$tools:$PATH"
+
+variables:
+  GIT_DEPTH: "0"  # the release audit reads the commits since main
+  UV_PYTHON: "3.12"
+
+test:
+  variables:
+    KG_TEST_INSTALL_EXTENSIONS: "1"  # also the tests that install the database extensions
+  script:
+    - uv sync --extra dev
+    - uv run ruff check .
+    - uv run pytest -rs  # -rs names every skipped test and why
+    - git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+    - uv run python scripts/release_audit.py . --allow-remote --identity-base origin/main
+
+# GitHub's container job without the container: this machine has no container tool. The same
+# locked install, database setup and MCP check as in the Dockerfile and container.yml, run on the
+# machine itself. The image, its base and its user are only checked on GitHub.
+discovery:
+  script:
+    - export KG_WORKSPACE_DIR="$tools/data" KG_LADYBUG_PATH="$tools/data/graph.ladybug"
+    - export GRAPHITI_LOCAL_CONFIG="$CI_PROJECT_DIR/config/ollama.example.yaml"
+    - mkdir "$KG_WORKSPACE_DIR"
+    - uv sync --frozen --no-dev
+    - .venv/bin/kg-ladybug-setup --database "$KG_LADYBUG_PATH" --apply
+    - uv run --frozen python scripts/mcp_smoke.py .venv/bin/graphiti-local

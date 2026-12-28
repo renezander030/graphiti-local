@@ -13,6 +13,18 @@ cloud API key is needed for the local setup.
 
 *Captured output excerpts with pauses condensed. [Measured results and limitations](docs/local-demo-results.md).*
 
+## Requirements and upgrading
+
+- **Python 3.11 or newer.** uv downloads one when your system Python is older.
+- **Tested on Linux amd64 only**, not on Mac, Windows or arm Linux.
+- **Upgrading an embedded graph from 0.12 or earlier is one-way, so export first.** Version
+  0.13 changes the graph file the first time it opens it for writing, and older versions
+  cannot open it afterwards. Run `kg export --output ./before-upgrade.jsonl` with the old
+  version, upgrade, then run `kg-ladybug-setup --database PATH --apply` once for each graph
+  file ([upgrade steps](docs/reference.md#upgrading-an-embedded-graph)).
+
+What changed in each version is in the [changelog](CHANGELOG.md).
+
 ## Try it in one command
 
 ```bash
@@ -47,6 +59,10 @@ uv run --frozen kg-ingest examples/local_memory_demo.jsonl --apply
 uv run --frozen kg ask "Which database does Aurora Analytics use?" example
 ```
 
+A GPU is recommended: on a CPU alone, the default chat model can hit Ollama's time limit.
+Without a GPU, choose a smaller model with `KG_LLM_MODEL` and set Ollama's `num_thread` to
+the number of cores it may use ([example](docs/local-quickstart.md#without-a-gpu)).
+
 The synthetic example returns **DuckDB**. Follow the [complete walkthrough](docs/local-quickstart.md)
 to propose PostgreSQL, review and apply that update, and retrieve it from an MCP client.
 Model extraction can be wrong; inspect the returned facts and validity timestamps.
@@ -62,6 +78,10 @@ by default; `kg ask --history` is the explicit historical view.
 documents split at stable text boundaries. Transient writes retry with one stable
 episode id; `ingest-receipts.jsonl` and `ingest-failures.jsonl` in the workspace show
 exactly what landed and what still needs attention.
+
+If an import is killed, the graph still opens with every saved record. Search says when its
+indexes need a repair; the next import or `kg-ladybug-setup` does it
+([details](docs/reference.md#after-a-writer-was-killed)).
 
 ## Multiple users on Ladybug
 

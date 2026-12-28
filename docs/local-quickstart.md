@@ -8,27 +8,27 @@ facts; proposed updates stay in a queue until a human approves and applies them.
 
 - Git, [uv](https://docs.astral.sh/uv/getting-started/installation/), and a running
   [Ollama](https://docs.ollama.com/quickstart) server on `127.0.0.1:11434`.
-- Python 3.10 or newer; uv can provision Python when needed.
+- Python 3.11 or newer; uv can provision Python when needed.
 - Disk space for dependencies and models: the `qwen2.5:7b` model download alone
-  is about 4.7 GB. This walkthrough was tested on an Apple M5 with 32 GiB memory;
+  is about 4.7 GB. The recorded run used an Apple M5 with 32 GiB memory;
   that is a measured environment, not a claimed minimum specification.
 - Internet during dependency, model, and database-extension installation.
   After setup, this configuration sends inference to local Ollama and stores
   graph data in a local file. No cloud API key is required.
 
-The tested revision uses schema-constrained JSON output and temperature zero.
+The shipped Ollama config uses schema-constrained JSON output and temperature zero.
 Older copies of the Ollama config used plain JSON mode, which returned invalid
 schema objects during testing. See [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs).
 
-The commands use bash/zsh on macOS or Linux. The recorded run was on macOS;
-Windows and Linux end-to-end inference were not tested in that run.
+The commands use bash/zsh. Version 0.13 is tested on Linux amd64 only, not on Mac,
+Windows or arm Linux. The [recorded run](local-demo-results.md) with local models was made
+on macOS with version 0.3.0.
 
-## 1. Install the tested revision
+## 1. Install
 
 ```bash
 git clone https://github.com/renezander030/graphiti-local.git
 cd graphiti-local
-git checkout 246d88eea50d2e191b4172bfc43874ecf32a509b
 uv sync --frozen
 ollama list
 ollama pull qwen2.5:7b
@@ -37,6 +37,22 @@ ollama pull nomic-embed-text
 
 If `ollama list` cannot connect, start the Ollama application, or run `ollama serve`
 in another terminal. Keep it running. These are local models, not cloud variants.
+
+### Without a GPU
+
+A GPU is recommended: on a CPU alone, the default chat model can hit Ollama's time limit,
+which ends the ingest with HTTP 500. Without a GPU, make a smaller model that uses as many
+threads as the cores Ollama may use, four in this example, and select it:
+
+```bash
+ollama pull qwen2.5:1.5b
+printf 'FROM qwen2.5:1.5b\nPARAMETER num_thread 4\n' > cpu.Modelfile
+ollama create qwen-cpu -f cpu.Modelfile
+export KG_LLM_MODEL=qwen-cpu
+```
+
+See Ollama's pages on [GPU support](https://docs.ollama.com/gpu) and the
+[Modelfile](https://docs.ollama.com/modelfile).
 
 ## 2. Create a separate demo database
 
@@ -54,7 +70,8 @@ uv run --frozen kg doctor
 
 Setup installs the FTS and VECTOR extensions and creates four search indexes.
 The first call previews the work; `--apply` performs it. Doctor must show a
-reachable database and `nomic-embed-text returns 768 dimensions`. A fresh database
+reachable database and `nomic-embed-text returns 768 dimensions`. The first run can take
+up to two minutes while Ollama loads the model. A fresh database
 can warn that no embedder has been recorded yet; its first ingest records that.
 
 ## 3. Ingest one synthetic project note and ask a question

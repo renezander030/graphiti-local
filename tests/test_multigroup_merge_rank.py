@@ -9,7 +9,7 @@ groups x limit. These tests drive the real graphiti-core decorator with a fake d
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 from graphiti_core.decorators import handle_multiple_group_ids
@@ -22,7 +22,7 @@ from kg_mcp import queries
 from kg_mcp.config import Settings
 from kg_mcp.reranker import PassthroughReranker
 
-NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
 # Per group, best first, as graphiti-core returns one partition: (name, score).
 GROUPS = {

@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -171,7 +171,7 @@ def _write_fact(path: str, fact: str) -> None:
     database = ladybug.Database(path)
     connection = ladybug.Connection(database)
     assert load_extensions(connection) == []
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     a, b = str(uuid.uuid4()), str(uuid.uuid4())
     for node in (a, b):
         connection.execute(

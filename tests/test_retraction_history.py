@@ -11,7 +11,7 @@ import asyncio
 import json
 import sys
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 
@@ -38,7 +38,7 @@ def test_kg_retire_proposal_lists_the_facts_its_episode_ended(tmp_path, monkeypa
     monkeypatch.setenv("GRAPHITI_LOCAL_CONFIG", str(config))
     monkeypatch.setenv("KG_WORKSPACE_DIR", str(workspace_dir))
 
-    nov = lambda day: datetime(2026, 11, day, tzinfo=timezone.utc)  # noqa: E731
+    nov = lambda day: datetime(2026, 11, day, tzinfo=UTC)  # noqa: E731
     edges = [
         _edge("petrova", "Petrova is the guest in room 402", ["ep2"], nov(3)),
         _edge("ivanov", "Ivanov is the guest in room 402", ["ep1"], nov(1), nov(3)),

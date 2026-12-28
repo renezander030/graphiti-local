@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -74,7 +74,7 @@ def _node(attributes=NESTED):
 def _edge():
     from graphiti_core.edges import EntityEdge
 
-    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    now = datetime(2026, 1, 1, tzinfo=UTC)
     return EntityEdge(
         source_node_uuid="a",
         target_node_uuid="b",
