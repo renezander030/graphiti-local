@@ -59,6 +59,10 @@ uv run --frozen kg-ingest examples/local_memory_demo.jsonl --apply
 uv run --frozen kg ask "Which database does Aurora Analytics use?" example
 ```
 
+A GPU is recommended: on a CPU alone, the default chat model can hit Ollama's time limit.
+Without a GPU, choose a smaller model with `KG_LLM_MODEL` and set Ollama's `num_thread` to
+the number of cores it may use ([example](docs/local-quickstart.md#without-a-gpu)).
+
 The synthetic example returns **DuckDB**. Follow the [complete walkthrough](docs/local-quickstart.md)
 to propose PostgreSQL, review and apply that update, and retrieve it from an MCP client.
 Model extraction can be wrong; inspect the returned facts and validity timestamps.

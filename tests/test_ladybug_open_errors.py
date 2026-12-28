@@ -168,7 +168,31 @@ def test_after_a_killed_writer(named):
                 assert "put both copies back" in message, form
 
 
-@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs file permissions")
+needs_permissions = pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0,
+    reason="NOT CHECKED: root and Windows ignore the file permissions this test sets",
+)
+
+
+@needs_permissions
+def test_a_graph_without_permission_beside_a_healthy_writer(named):
+    writer = _writer(*named)
+    try:
+        for path, forms in named.items():
+            path.chmod(0)
+            for form in forms:
+                for read_only in (True, False):
+                    message = _error(form, read_only=read_only)
+                    assert "Permission denied" in message, form
+                    assert "another process" not in message, form
+                    assert "log" not in message.replace(str(path), ""), form
+            path.chmod(0o644)
+            assert _records(forms[1]) == SAVED
+    finally:
+        _kill(writer)
+
+
+@needs_permissions
 def test_an_unreadable_file_keeps_the_engines_words(named):
     _kill(_writer(*named))
     for path, forms in named.items():

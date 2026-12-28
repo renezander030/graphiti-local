@@ -38,6 +38,22 @@ ollama pull nomic-embed-text
 If `ollama list` cannot connect, start the Ollama application, or run `ollama serve`
 in another terminal. Keep it running. These are local models, not cloud variants.
 
+### Without a GPU
+
+A GPU is recommended: on a CPU alone, the default chat model can hit Ollama's time limit,
+which ends the ingest with HTTP 500. Without a GPU, make a smaller model that uses as many
+threads as the cores Ollama may use, four in this example, and select it:
+
+```bash
+ollama pull qwen2.5:1.5b
+printf 'FROM qwen2.5:1.5b\nPARAMETER num_thread 4\n' > cpu.Modelfile
+ollama create qwen-cpu -f cpu.Modelfile
+export KG_LLM_MODEL=qwen-cpu
+```
+
+See Ollama's pages on [GPU support](https://docs.ollama.com/gpu) and the
+[Modelfile](https://docs.ollama.com/modelfile).
+
 ## 2. Create a separate demo database
 
 Use a new workspace so your first run cannot mix with existing graph data.
