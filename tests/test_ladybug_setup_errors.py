@@ -13,7 +13,7 @@ NOT_OFFERED = (
     "https://extension.ladybugdb.com/v0.19.0/linux_amd64/vector/libvector.lbug_extension."
 )
 OFFLINE = "IO exception: Could not establish connection"
-HOME_404 = "IO exception: Cannot open file /home/404/fts: Permission denied"
+HOME_404 = "IO exception: Cannot open file /srv/404/fts: Permission denied"
 
 
 @pytest.mark.parametrize(

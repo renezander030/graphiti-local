@@ -51,12 +51,18 @@ def writer_is_open(database_path: str | Path) -> bool:
         return False
 
 
-# Takes the lock the engine itself holds on the graph file while a writer has it open.
-_TAKE_ENGINE_LOCK = """
-import fcntl, sys
-with open(sys.argv[1], "r+b") as graph:
-    fcntl.lockf(graph, fcntl.LOCK_EX | fcntl.LOCK_NB)
-print("free")
+# Asks who holds the lock the engine takes on the graph file while a writer has it open. The
+# question takes no lock, so it can never stop a writer that starts meanwhile. The layout of
+# ``struct flock`` is the one of 64-bit Linux; anywhere else nothing is asked.
+_ASK_ENGINE_LOCK = """
+import fcntl, struct, sys
+if sys.platform != "linux" or struct.calcsize("P") != 8:
+    raise SystemExit("unknown lock layout")
+layout = "hhqqi4x"
+graph = open(sys.argv[1], "rb")
+question = struct.pack(layout, fcntl.F_WRLCK, 0, 0, 0, 0)
+answer = struct.unpack(layout, fcntl.fcntl(graph, fcntl.F_GETLK, question))
+print("free" if answer[0] == fcntl.F_UNLCK else "held")
 """
 
 
@@ -72,7 +78,7 @@ def writer_may_be_open(database_path: str | Path) -> bool:
     graph = str(Path(database_path).expanduser().resolve())
     try:
         answer = subprocess.run(
-            [sys.executable, "-I", "-S", "-c", _TAKE_ENGINE_LOCK, graph],
+            [sys.executable, "-I", "-S", "-c", _ASK_ENGINE_LOCK, graph],
             capture_output=True,
             text=True,
             timeout=10,

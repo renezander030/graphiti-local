@@ -240,6 +240,10 @@ _DAMAGED = re.compile(
 )
 # The engine also fails this way on some logs, among them logs of killed 0.19 writers.
 _NO_MEMORY = "std::bad_alloc"
+# What the engine suggests next cannot be undone: cut the log, or create the graph anew.
+_ENGINE_ADVICE = re.compile(
+    r" To open the database without the transactions .*|, please recreate it.*", re.S
+)
 _NOT_DOWNLOADABLE = "IO exception: HTTP Returns: 404,"
 
 
@@ -265,10 +269,13 @@ def graph_file(path: str | Path) -> str:
 
 
 def _explain(exc: Exception, path: str) -> str | None:
-    """What a failed open means and what to do, or ``None`` when the engine's words stand."""
+    """What a failed open means and what to do, or ``None`` when the engine's words stand.
+
+    The engine's cause is kept without its own advice.
+    """
     from kg_mcp.write_lock import writer_is_open, writer_may_be_open
 
-    message = str(exc)
+    message = _ENGINE_ADVICE.sub("", str(exc))
     setup = f"run kg-ladybug-setup --database {path} --apply"
     if message.startswith(_NOT_FOUND):
         return f"ladybug database not found at {path}; {SETUP_HINT}"
@@ -289,7 +296,7 @@ def _explain(exc: Exception, path: str) -> str | None:
     no_memory = isinstance(exc, MemoryError) or message == _NO_MEMORY
     log = Path(f"{path}.wal")
     if not (_DAMAGED.match(message) or (no_memory and log.exists() and log.stat().st_size)):
-        return None
+        return None if message == str(exc) else message
     cause = f"Cause: {message or type(exc).__name__}"
     if writer_may_be_open(path):
         return (
@@ -304,7 +311,8 @@ def _explain(exc: Exception, path: str) -> str | None:
         f"every program that uses the graph, copy {path} and {log} together to another "
         f"folder, rename the log to {log}.broken, then {setup}. The graph then opens as of its "
         "last checkpoint; ingest what was written after that again with --no-resume. To undo "
-        f"this, stop every program again and put both copies back. {cause}"
+        f"this, stop every program again and put both copies back, which also drops what was "
+        f"written since. {cause}"
     )
 
 
@@ -317,7 +325,8 @@ def _open_file(path: str, *, read_only: bool) -> Any:
         explained = _explain(exc, path)
         if explained is None:
             raise
-        raise RuntimeError(explained) from exc
+        # Not shown in a traceback, because of its advice; still there as ``__context__``.
+        raise RuntimeError(explained) from None
 
 
 def open_database(path: str, *, read_only: bool) -> tuple[Any, Any]:

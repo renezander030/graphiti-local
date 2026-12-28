@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from kg_mcp import ladybug as adapter
+from kg_mcp import write_lock
 from kg_mcp.write_lock import writer_may_be_open
 
 SAVED = 3
@@ -149,6 +150,8 @@ def test_a_damaged_log_beside_a_living_writer_is_left_alone(named):
                 assert "may have it open for writing" in message, form
                 assert "Leave the files as they are" in message, form
                 assert "rename" not in message, form
+                assert "is damaged and intact records follow it" in message, form
+                assert "truncate" not in message, form
                 assert "another process holds" in _error(form, read_only=False), form
     finally:
         _kill(writer)
@@ -166,6 +169,7 @@ def test_after_a_killed_writer(named):
                 assert f"copy {path} and {path}.wal together" in message, form
                 assert f"rename the log to {path}.wal.broken" in message, form
                 assert "put both copies back" in message, form
+                assert "truncate" not in message, form
 
 
 needs_permissions = pytest.mark.skipif(
@@ -228,7 +232,11 @@ SIMULATED = [
                   "is missing. Do not delete the WAL or shadow files; they hold committed pages."),
      "Do not delete the WAL"),
     (RuntimeError("Runtime exception: Cannot replay WAL /g.wal: the record at byte 9 matches its "
-                  "checksum but cannot be replayed, so it is not a torn tail."), "matches its"),
+                  "checksum but cannot be replayed, so it is not a torn tail. The WAL is kept. "
+                  "To open the database without the transactions from that point on, truncate "
+                  "the WAL to 9 bytes. Error: x"), "matches its"),
+    (RuntimeError("Runtime exception: Found a shadow file for database /g but no valid database "
+                  "header. The database is corrupted, please recreate it."), "is corrupted"),
     (RuntimeError("Something about a lock, a WAL checksum and READ ONLY 404"), "Something about"),
 ]
 
@@ -254,6 +262,7 @@ def test_simulated_errors(named, monkeypatch, living):
                         assert "may have it open for writing" in message
                     else:
                         assert expected in message
+                    assert "truncate" not in message and "recreate" not in message
                     wanted = expected == "rename the log" and not living
                     assert ("rename the log" in message) == wanted
     finally:
@@ -289,6 +298,69 @@ def test_who_may_be_writing(tmp_path: Path, empty_graph: Path, monkeypatch):
     assert writer_may_be_open(tmp_path / "missing") is True  # cannot tell
     monkeypatch.setattr(sys, "executable", str(tmp_path / "no-python"))
     assert writer_may_be_open(path) is True  # cannot tell
+
+
+def test_asking_for_a_writer_never_stops_one(tmp_path: Path, empty_graph: Path):
+    path = tmp_path / "graph.ladybug"
+    shutil.copy(empty_graph, path)
+    # Paused after the question, with the file still open: the longest it can be in the way.
+    paused = write_lock._ASK_ENGINE_LOCK + "sys.stdout.flush()\nsys.stdin.read()\n"
+    question = subprocess.Popen(
+        [sys.executable, "-I", "-S", "-c", paused, str(path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert question.stdout.readline() == "free\n"
+        writer = _writer(path)
+        _kill(writer)
+    finally:
+        _kill(question)
+
+
+@pytest.mark.parametrize("command", ["ask", "doctor", "setup", "server"])
+def test_no_command_shows_the_engines_advice(tmp_path, empty_graph, command):
+    import json
+
+    path = tmp_path / "graph.ladybug"
+    shutil.copy(empty_graph, path)
+    config = tmp_path / "config.yaml"
+    nobody = "http://127.0.0.1:9/v1"
+    config.write_text(
+        json.dumps(
+            {
+                "graph": {"groups": ["example"], "workspace_dir": str(tmp_path / "ws")},
+                "database": {"provider": "ladybug", "ladybug": {"path": str(path)}},
+                "llm": {"model": "test", "api_key": "test", "api_url": nobody},
+                "embedder": {"model": "test", "api_key": "test", "api_url": nobody},
+            }
+        )
+    )
+    call = {
+        "ask": "from kg_mcp.cli import main; sys.argv = ['kg', 'ask', 'x', 'example', '--keyword']",
+        "doctor": "from kg_mcp.cli import main; sys.argv = ['kg', 'doctor']",
+        "setup": "from kg_mcp.ladybug import setup_main as main; "
+        f"sys.argv = ['setup', '--database', {str(path)!r}, '--apply']",
+        "server": "from kg_mcp.server import main; sys.argv = ['graphiti-local']",
+    }[command]
+    writer = _writer(path)
+    _damage(path)
+    _kill(writer)
+    shown = subprocess.run(
+        [sys.executable, "-c", f"import sys; {call}; main()"],
+        env=dict(os.environ, GRAPHITI_LOCAL_CONFIG=str(config), KG_WORKSPACE_DIR=str(tmp_path)),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    text = shown.stdout + shown.stderr
+    assert "put both copies back" in text
+    assert "truncate" not in text
+    with pytest.raises(RuntimeError) as stopped:
+        adapter.open_database(str(path), read_only=True)
+    assert "truncate" in str(stopped.value.__context__)  # the full text is still there
 
 
 def test_a_log_beside_a_link_is_named_not_passed_over(tmp_path: Path, empty_graph: Path):

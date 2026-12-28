@@ -247,12 +247,15 @@ numbers or more. To get the graph back:
 The graph then opens as of its last checkpoint, usually the last time a writer closed it
 normally. Everything saved after that is missing. Ingest that input again with
 `--no-resume`, because the resume ledger already lists it as done. To undo the steps, stop
-every program again and put both copies back.
+every program again and put both copies back. That also drops what was written since, so
+save it with `kg export` first. The steps need a folder you can write to; otherwise use them
+on the copies in another folder.
 
-The error gives these steps only for a damaged log, and only when no program has the graph
-open for writing. When one has, or when that cannot be found out, it asks you to wait for
-that program or to stop it. If none is running and the message stays, the steps above are
-safe because of the copies.
+The error gives these steps only when the log is damaged, or when memory ran out while a log
+was waiting. In the second case the log can be healthy, so free memory and try again first.
+While a program has the graph open for writing, or when that cannot be found out, the error
+asks you to wait for that program or to stop it instead. If none is running and the message
+stays, the steps above are safe because of the copies.
 
 A graph file may be a link; the log is always kept beside the real file. If an earlier
 version left a log beside the link, the error names it instead of opening the graph without
