@@ -8,7 +8,7 @@ facts; proposed updates stay in a queue until a human approves and applies them.
 
 - Git, [uv](https://docs.astral.sh/uv/getting-started/installation/), and a running
   [Ollama](https://docs.ollama.com/quickstart) server on `127.0.0.1:11434`.
-- Python 3.10 or newer; uv can provision Python when needed.
+- Python 3.11 or newer; uv can provision Python when needed.
 - Disk space for dependencies and models: the `qwen2.5:7b` model download alone
   is about 4.7 GB. This walkthrough was tested on an Apple M5 with 32 GiB memory;
   that is a measured environment, not a claimed minimum specification.

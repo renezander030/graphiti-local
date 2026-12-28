@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -55,7 +55,7 @@ def create_decision_template(snapshot: Path, output: Path | None = None) -> dict
     review_header = {
         "kind": "review",
         "format_version": REVIEW_FORMAT_VERSION,
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(UTC).isoformat(),
         "snapshot_sha256": _snapshot_digest(header, records),
         "snapshot_record_count": len(records),
         "decision_scope": "entity_edge",
@@ -158,7 +158,7 @@ def apply_review_decisions(
     decisions_digest = hashlib.sha256(decisions.read_bytes()).hexdigest()
     promotion_header = dict(snapshot_header)
     promotion_header.update(
-        created_at=datetime.now(timezone.utc).isoformat(),
+        created_at=datetime.now(UTC).isoformat(),
         review={
             "source_sha256": snapshot_header.get("sha256"),
             "decisions_sha256": decisions_digest,

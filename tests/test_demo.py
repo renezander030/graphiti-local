@@ -3,7 +3,7 @@ the read, and the answer puts what holds now before what a later fact replaced."
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -75,8 +75,8 @@ def _edge(fact: str, valid: datetime, invalid: datetime | None = None) -> Simple
 
 
 def test_current_facts_come_before_replaced_ones():
-    feb, jun = datetime(2026, 2, 1, tzinfo=timezone.utc), datetime(2026, 6, 14, tzinfo=timezone.utc)
-    later = datetime.now(timezone.utc) + timedelta(days=30)
+    feb, jun = datetime(2026, 2, 1, tzinfo=UTC), datetime(2026, 6, 14, tzinfo=UTC)
+    later = datetime.now(UTC) + timedelta(days=30)
     edges = [
         _edge("uses DuckDB", feb, jun),
         _edge("uses PostgreSQL", jun),

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- **Breaking for embedded graphs:** a new install works again. The search extensions for
+  Ladybug 0.19 are no longer all offered for download, so setup and the container build
+  stopped. This release uses Ladybug 0.24 (`>=0.24.1,<0.25`). Your existing graph keeps its
+  data, but the first time the new version opens it for writing it changes the file, and
+  the old version cannot open it afterwards. Before upgrading, save a snapshot with
+  `kg export`; after upgrading, run `kg-ladybug-setup --database PATH --apply` once for
+  each graph file. It installs the new extensions and rebuilds the search indexes. Until
+  then, searches stop with an error that names this command
+  ([upgrade steps](docs/reference.md#upgrading-an-embedded-graph)). Tested on Linux amd64
+  only.
+- **Breaking:** Python 3.11 or newer is required, because Ladybug 0.24 requires it.
+- A graph whose writer was killed while saving embeddings opens again with every saved
+  record, and it can be read while a writer is running. Search is repaired by
+  `kg-ladybug-setup` or by the next writer; until then it reports the problem instead of
+  returning incomplete answers
+  ([details](docs/reference.md#after-a-writer-was-killed)).
+- When a graph's write-ahead log cannot be read, the error names the cause and the steps
+  that keep your data.
+- `kg-ladybug-setup` names the extension it could not install, the Ladybug version and
+  what to do, instead of ending in a traceback.
+
 ## 0.13.0
 
 - Create a missing stable episode identity before extraction when the pinned core requires an existing episode, preserving import retries and graph-group routing.

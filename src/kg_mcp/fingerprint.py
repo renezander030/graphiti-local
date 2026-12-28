@@ -15,7 +15,7 @@ library without a configuration file or workspace.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -87,7 +87,7 @@ def record_embedder(
         "model": embedding_model_base(model),
         "dimensions": dimensions,
         "api_url": api_url,
-        "recorded_at": datetime.now(timezone.utc).isoformat(),
+        "recorded_at": datetime.now(UTC).isoformat(),
     }
     from kg_mcp.workspace import replace_text
 
@@ -181,7 +181,7 @@ def record(settings: Settings) -> dict[str, Any]:
     """Stamp the configured embedder for this database. Called after a write lands."""
     from kg_mcp.workspace import replace_text, workspace_lock
 
-    entry = {**current(settings), "recorded_at": datetime.now(timezone.utc).isoformat()}
+    entry = {**current(settings), "recorded_at": datetime.now(UTC).isoformat()}
     with workspace_lock():
         data = _load()
         data[database_key(settings)] = entry

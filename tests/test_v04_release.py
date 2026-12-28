@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -137,7 +137,7 @@ def _edge(uuid: str, fact: str, invalid_at=None):
 def test_current_facts_default_and_identity_safe_reranking():
     from kg_mcp.retrieval import current_edges, rerank_edges
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     edges = [
         _edge("one", "same fact"),
         _edge("two", "same fact"),

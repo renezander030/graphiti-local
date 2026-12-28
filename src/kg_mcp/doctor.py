@@ -187,6 +187,8 @@ def check_database(settings: Settings) -> dict[str, str]:
             f"ladybug full-text index(es) missing: {', '.join(report['missing_indexes'])}; "
             f"run kg-ladybug-setup --database {path} --apply",
         )
+    if report["index_problem"]:
+        return _check("database", FAIL, report["index_problem"])
     return _check("database", OK, f"ladybug database present at {path}; full-text indexes present")
 
 

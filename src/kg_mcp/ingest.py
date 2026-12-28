@@ -17,7 +17,7 @@ import signal
 import tempfile
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -232,9 +232,9 @@ def _domain(record: dict[str, Any], settings: Settings) -> str:
 
 def _reference_time(value: str | None) -> datetime:
     if not value:
-        return datetime.now(timezone.utc)
+        return datetime.now(UTC)
     parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 def record_key(record: dict[str, Any], domain: str) -> str:
@@ -287,7 +287,7 @@ def completed_keys() -> set[str]:
 def _record_completed(key: str, domain: str, name: str) -> None:
     from kg_mcp.workspace import append_locked
 
-    ingested_at = datetime.now(timezone.utc).isoformat()
+    ingested_at = datetime.now(UTC).isoformat()
     append_locked(LEDGER, {"key": key, "domain": domain, "name": name, "ingested_at": ingested_at})
 
 
@@ -527,7 +527,7 @@ async def ingest_records(
                         "error": detail,
                         "attempts": attempts,
                         "retryable": _retryable(exc),
-                        "failed_at": datetime.now(timezone.utc).isoformat(),
+                        "failed_at": datetime.now(UTC).isoformat(),
                     }
                     failures.append(failure)
                     if ledger:
@@ -546,7 +546,7 @@ async def ingest_records(
                     "nodes": len(getattr(result, "nodes", []) or []),
                     "edges": len(getattr(result, "edges", []) or []),
                     "attempts": attempts,
-                    "ingested_at": datetime.now(timezone.utc).isoformat(),
+                    "ingested_at": datetime.now(UTC).isoformat(),
                 }
                 receipts.append(receipt)
                 if ledger:
@@ -578,7 +578,7 @@ async def retire_edges(
     from kg_mcp.queries import group_scopes
     from kg_mcp.runtime import writing
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     settings = settings_for_group(load_config(), domain)
     # Retiring adds no vector, so the embedder record neither gates nor changes.
     async with writing(settings, track_fingerprint=False) as session:

@@ -13,7 +13,7 @@ import json
 import os
 import tempfile
 from collections.abc import Iterator
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +30,7 @@ def _serialize(record: Any, kind: str) -> dict[str, Any]:
 def default_output() -> Path:
     from kg_mcp.workspace import workspace_dir
 
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     return workspace_dir() / f"export-{stamp}.jsonl"
 
 
@@ -134,7 +134,7 @@ async def export_graph(
     header = {
         "kind": "export",
         "format_version": FORMAT_VERSION,
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(UTC).isoformat(),
         "provider": provider,
         "groups": groups,
         "embeddings": "omitted; derived from the text under the embedder in use",
