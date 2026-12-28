@@ -10,25 +10,25 @@ facts; proposed updates stay in a queue until a human approves and applies them.
   [Ollama](https://docs.ollama.com/quickstart) server on `127.0.0.1:11434`.
 - Python 3.11 or newer; uv can provision Python when needed.
 - Disk space for dependencies and models: the `qwen2.5:7b` model download alone
-  is about 4.7 GB. This walkthrough was tested on an Apple M5 with 32 GiB memory;
+  is about 4.7 GB. The recorded run used an Apple M5 with 32 GiB memory;
   that is a measured environment, not a claimed minimum specification.
 - Internet during dependency, model, and database-extension installation.
   After setup, this configuration sends inference to local Ollama and stores
   graph data in a local file. No cloud API key is required.
 
-The tested revision uses schema-constrained JSON output and temperature zero.
+The shipped Ollama config uses schema-constrained JSON output and temperature zero.
 Older copies of the Ollama config used plain JSON mode, which returned invalid
 schema objects during testing. See [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs).
 
-The commands use bash/zsh on macOS or Linux. The recorded run was on macOS;
-Windows and Linux end-to-end inference were not tested in that run.
+The commands use bash/zsh. Version 0.13 is tested on Linux amd64 only, not on Mac,
+Windows or arm Linux. The [recorded run](local-demo-results.md) with local models was made
+on macOS with version 0.3.0.
 
-## 1. Install the tested revision
+## 1. Install
 
 ```bash
 git clone https://github.com/renezander030/graphiti-local.git
 cd graphiti-local
-git checkout 246d88eea50d2e191b4172bfc43874ecf32a509b
 uv sync --frozen
 ollama list
 ollama pull qwen2.5:7b

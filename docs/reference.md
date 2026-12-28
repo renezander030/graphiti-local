@@ -191,8 +191,8 @@ may be scoped to a subset of groups in this layout.
 
 ### Upgrading an embedded graph
 
-This applies to graphs made with Ladybug 0.19, used by graphiti-local 0.13 and earlier.
-This release uses Ladybug 0.24. The first time the new version opens the graph for writing
+This applies to graphs made with Ladybug 0.19, used by graphiti-local 0.12 and earlier.
+Version 0.13 uses Ladybug 0.24. The first time the new version opens the graph for writing
 it changes the file, and the old version cannot open it afterwards. The search indexes
 have to be rebuilt once, because the new version does not find words with letters such as
 ö or é in the old ones. Until that is done, searches stop with an error that names the
