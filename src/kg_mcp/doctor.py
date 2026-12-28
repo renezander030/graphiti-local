@@ -206,7 +206,7 @@ def check_database(settings: Settings) -> dict[str, str]:
     from kg_mcp.ladybug import inspect_database
 
     try:
-        report = inspect_database(str(path))
+        report = inspect_database(settings.database.ladybug.path)
     except Exception as exc:
         return _check("database", FAIL, f"ladybug database at {path} did not open: {exc}")
     if report["missing_extensions"]:

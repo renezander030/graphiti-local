@@ -13,11 +13,12 @@ NOT_OFFERED = (
     "https://extension.ladybugdb.com/v0.19.0/linux_amd64/vector/libvector.lbug_extension."
 )
 OFFLINE = "IO exception: Could not establish connection"
+HOME_404 = "IO exception: Cannot open file /home/404/fts: Permission denied"
 
 
 @pytest.mark.parametrize(
     ("cause", "advice"),
-    [(NOT_OFFERED, "upgrade graphiti-local"), (OFFLINE, "can reach")],
+    [(NOT_OFFERED, "upgrade graphiti-local"), (OFFLINE, "can reach"), (HOME_404, "can reach")],
 )
 def test_setup_names_the_missing_extension(tmp_path, monkeypatch, capsys, cause, advice):
     import ladybug

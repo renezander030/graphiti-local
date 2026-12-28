@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -47,6 +49,37 @@ def writer_is_open(database_path: str | Path) -> bool:
         return exc.lock_file == str(path)
     except OSError:
         return False
+
+
+# Takes the lock the engine itself holds on the graph file while a writer has it open.
+_TAKE_ENGINE_LOCK = """
+import fcntl, sys
+with open(sys.argv[1], "r+b") as graph:
+    fcntl.lockf(graph, fcntl.LOCK_EX | fcntl.LOCK_NB)
+print("free")
+"""
+
+
+def writer_may_be_open(database_path: str | Path) -> bool:
+    """Whether any program may have the graph open for writing. Not knowing counts as yes.
+
+    The engine locks the graph file for every writer, whatever version or program it is. The
+    question is asked from another process: a process does not see its own lock, and closing
+    the file here would release it.
+    """
+    if writer_is_open(database_path):
+        return True
+    graph = str(Path(database_path).expanduser().resolve())
+    try:
+        answer = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", _TAKE_ENGINE_LOCK, graph],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return True
+    return answer.returncode != 0 or answer.stdout.strip() != "free"
 
 
 def _open_lock_path(database_path: str | Path) -> Path:

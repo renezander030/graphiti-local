@@ -324,32 +324,60 @@ def test_an_unfinished_save_names_setup_only_when_the_writer_is_gone(tmp_path: P
         adapter.open_database(str(path), read_only=True)
 
 
-@pytest.mark.parametrize("folder", ["graphs", "wal", "blocks"])
-def test_a_failed_open_names_its_real_cause_in_any_folder(tmp_path: Path, monkeypatch, folder):
-    """Renaming a healthy log loses records, so only a damaged one may ask for that."""
+def test_following_the_rename_advice_can_be_undone(graph: Path, writer, monkeypatch, tmp_path):
+    """The advice was wrong here: the log is healthy and only memory was short."""
+    import shutil
+
     import ladybug
 
-    from kg_mcp import ladybug as adapter
+    from kg_mcp.ladybug import build_ladybug_driver, setup_database
 
-    path = tmp_path / folder / "graph.ladybug"
-    path.parent.mkdir()
-    log = Path(f"{path}.wal")
-    log.write_bytes(b"records")
-    for text, expected in (
-        (f"IO exception: Cannot open file {log}: Permission denied", "Permission denied"),
-        (f"IO exception: Cannot open file {path}: Permission denied", "Permission denied"),
-        (f"IO exception: Could not set lock on file : {path}", "another process holds"),
-        (f"Runtime exception: Cannot replay WAL {log}: damaged", "rename the log"),
-    ):
+    _kill(writer)
+    log = Path(f"{graph}.wal")
 
-        def fail(*args, text=text, **kwargs):
-            raise RuntimeError(text)
+    open_engine = ladybug.Database
 
-        monkeypatch.setattr(ladybug, "Database", fail)
-        with pytest.raises(RuntimeError) as stopped:
-            adapter.open_database(str(path), read_only=True)
-        assert expected in str(stopped.value)
-        assert ("rename the log" in str(stopped.value)) == (expected == "rename the log")
+    def fail(path=":memory:", *args, **kwargs):
+        if path == ":memory:":
+            return open_engine(path, *args, **kwargs)
+        raise MemoryError("std::bad_alloc")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ladybug, "Database", fail)
+        with pytest.raises(RuntimeError, match=r"copy .* together .* rename the log"):
+            build_ladybug_driver(str(graph), read_only=True)
+
+    copies = tmp_path / "copies"
+    copies.mkdir()
+    for file in (graph, log):
+        shutil.copy(file, copies)
+    log.rename(f"{log}.broken")
+    setup_database(graph, quiet=True)
+    assert _found(graph, "Hamburg", "Lisbon") == [[], ["Lisbon"]]
+    driver = build_ladybug_driver(str(graph))
+    asyncio.run(save_city(driver, "Porto"))
+    asyncio.run(driver.close())
+
+    for file in (graph, log):
+        shutil.copy(copies / file.name, file)
+    setup_database(graph, quiet=True)
+    assert _found(graph, "Hamburg", "stadth", "Lisbon") == [["Hamburg"], ["stadth"], ["Lisbon"]]
+    reader = build_ladybug_driver(str(graph), read_only=True)
+    assert asyncio.run(count(reader)) == 3 + 21
+    asyncio.run(reader.close())
+
+
+def test_a_link_to_the_graph_shows_a_killed_writers_records(graph: Path, writer, tmp_path):
+    from kg_mcp.ladybug import build_ladybug_driver, inspect_database, setup_database
+
+    link = tmp_path / "link.ladybug"
+    link.symlink_to(graph)
+    _kill(writer)
+    with pytest.raises(RuntimeError, match=r"stopped without closing.*kg-ladybug-setup"):
+        build_ladybug_driver(str(link), read_only=True)
+    assert inspect_database(str(link))["index_problem"]
+    setup_database(link, quiet=True)
+    assert _found(link, "Hamburg", "stadth") == [["Hamburg"], ["stadth"]]
 
 
 @pytest.mark.parametrize("state", ["", "graphiti-local full-text 0 ready"])
@@ -399,7 +427,7 @@ def test_unreadable_log_names_the_cause_and_the_safe_steps(graph: Path, writer):
         lambda: build_ladybug_driver(str(graph)),
         lambda: setup_database(graph, quiet=True),
     ):
-        with pytest.raises(RuntimeError, match=r"cannot be read.*rename the log.*keep it"):
+        with pytest.raises(RuntimeError, match=r"cannot be read.*copy.*rename the log"):
             attempt()
     assert log.read_bytes() == content
 

@@ -28,8 +28,9 @@ defaults, imports, snapshots, reviews and restores.
   `kg-ladybug-setup` or by the next writer; until then every request reports the problem
   instead of returning incomplete answers, and a running server continues without a restart
   ([details](https://github.com/renezander030/graphiti-local/blob/main/docs/reference.md#after-a-writer-was-killed)).
-- When a graph's write-ahead log cannot be read, the error names the cause and the steps
-  that keep your data.
+- When a graph's write-ahead log is damaged, the error says so and gives steps that can be
+  undone. While a program may still be writing to the graph, it asks you to wait instead.
+- A graph opened through a symbolic link shows every saved record after a writer was killed.
 - `kg-ladybug-setup` names the extension it could not install, the Ladybug version and
   what to do, instead of ending in a traceback.
 - `kg doctor` waits up to 120 seconds for the first embedding, because a freshly pulled

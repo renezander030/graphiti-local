@@ -240,12 +240,23 @@ Ladybug 0.19 left such a log when it was killed while saving embeddings of about
 numbers or more. To get the graph back:
 
 1. Stop every program that uses the graph.
-2. Rename `graph.ladybug.wal` to `graph.ladybug.wal.broken`. Keep it; do not delete it.
-3. Run `kg-ladybug-setup --database PATH --apply`.
+2. Copy `graph.ladybug` and `graph.ladybug.wal` together to another folder.
+3. Rename `graph.ladybug.wal` to `graph.ladybug.wal.broken`. Keep it; do not delete it.
+4. Run `kg-ladybug-setup --database PATH --apply`.
 
 The graph then opens as of its last checkpoint, usually the last time a writer closed it
 normally. Everything saved after that is missing. Ingest that input again with
-`--no-resume`, because the resume ledger already lists it as done.
+`--no-resume`, because the resume ledger already lists it as done. To undo the steps, stop
+every program again and put both copies back.
+
+The error gives these steps only for a damaged log, and only when no program has the graph
+open for writing. When one has, or when that cannot be found out, it asks you to wait for
+that program or to stop it. If none is running and the message stays, the steps above are
+safe because of the copies.
+
+A graph file may be a link; the log is always kept beside the real file. If an earlier
+version left a log beside the link, the error names it instead of opening the graph without
+its records.
 
 A power cut is different: one that hits while the database writes a checkpoint can lose
 records that were already saved

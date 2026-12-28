@@ -1,0 +1,281 @@
+"""Why a graph does not open: the engine's own errors, whatever the files are called.
+
+Real engine errors: a second writer, a damaged log, a missing graph, an unreadable log or
+graph, an unknown file. Simulated, because the engine cannot be made to give them on demand:
+a failed allocation, an unfinished checkpoint, a missing extension library, a refused download.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from kg_mcp import ladybug as adapter
+from kg_mcp.write_lock import writer_may_be_open
+
+SAVED = 3
+# A program that is not graphiti-local: it holds the engine's lock and no lock of ours.
+FOREIGN_WRITER = """
+import sys, ladybug
+held = []
+for path in sys.argv[1:]:
+    database = ladybug.Database(path)
+    connection = ladybug.Connection(database)
+    for number in range(3):
+        connection.execute("CREATE (:T {id: $id, text: $text})", {"id": number, "text": "x" * 900})
+    held.append((database, connection))
+print("written", flush=True)
+sys.stdin.read()
+"""
+NAMES = [
+    ("wal", "graph.ladybug"),
+    ("WAL", "graph.wal.ladybug"),
+    ("lock", "graph.lock"),
+    ("checksum", "checksum.ladybug"),
+    ("read only", "READ ONLY.ladybug"),
+    ("404", "std::bad_alloc"),
+    ("Could not set lock on file : ", "is damaged and intact records follow it"),
+]
+
+
+def _writer(*paths: Path) -> subprocess.Popen:
+    process = subprocess.Popen(
+        [sys.executable, "-c", FOREIGN_WRITER, *map(str, paths)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert process.stdout.readline() == "written\n"
+    return process
+
+
+def _kill(process: subprocess.Popen) -> None:
+    process.kill()
+    process.communicate()
+
+
+def _damage(path: Path) -> None:
+    log = Path(f"{path}.wal")
+    content = bytearray(log.read_bytes())
+    content[len(content) // 2] ^= 0xFF
+    log.write_bytes(content)
+
+
+def _records(path: str, *, read_only: bool = True) -> int:
+    import ladybug
+
+    database = adapter._open_file(adapter.graph_file(path), read_only=read_only)
+    connection = ladybug.Connection(database)
+    try:
+        return connection.execute("MATCH (t:T) RETURN count(t)").get_next()[0]
+    finally:
+        connection.close()
+        database.close()
+
+
+def _error(path: str, *, read_only: bool) -> str:
+    with pytest.raises((RuntimeError, MemoryError)) as stopped:
+        adapter._open_file(adapter.graph_file(path), read_only=read_only)
+    return str(stopped.value)
+
+
+@pytest.fixture(scope="module")
+def empty_graph(tmp_path_factory) -> Path:
+    import ladybug
+
+    path = tmp_path_factory.mktemp("seed") / "graph.ladybug"
+    database = ladybug.Database(str(path))
+    connection = ladybug.Connection(database)
+    connection.execute("CREATE NODE TABLE T(id INT64 PRIMARY KEY, text STRING)")
+    connection.execute("CHECKPOINT")
+    connection.close()
+    database.close()
+    return path
+
+
+@pytest.fixture
+def named(tmp_path: Path, empty_graph: Path, monkeypatch) -> dict[Path, list[str]]:
+    """Every awkward name, and the ways to write its path."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    found = {}
+    for number, (folder, name) in enumerate(NAMES):
+        path = tmp_path / folder / name
+        path.parent.mkdir()
+        shutil.copy(empty_graph, path)
+        links = tmp_path / f"links {number}"
+        links.mkdir()
+        (links / "wal.lock").symlink_to(path)
+        (links / "wal").symlink_to(path.parent)
+        found[path] = [
+            str(path),
+            f"./{folder}/{name}",
+            f"{folder}/../{folder}/{name}",
+            f"~/{folder}/{name}",
+            f"{path}/",
+            f"{path}/.",
+            str(links / "wal.lock"),
+            str(links / "wal" / name),
+        ]
+    return found
+
+
+def test_beside_a_healthy_writer(named):
+    writer = _writer(*named)
+    try:
+        for path, forms in named.items():
+            for form in forms:
+                assert _records(form) == SAVED, form
+                message = _error(form, read_only=False)
+                assert "another process holds" in message, form
+                assert "rename" not in message, form
+            assert Path(f"{path}.wal").stat().st_size
+    finally:
+        _kill(writer)
+
+
+def test_a_damaged_log_beside_a_living_writer_is_left_alone(named):
+    writer = _writer(*named)
+    try:
+        for path, forms in named.items():
+            _damage(path)
+            for form in forms:
+                message = _error(form, read_only=True)
+                assert "may have it open for writing" in message, form
+                assert "Leave the files as they are" in message, form
+                assert "rename" not in message, form
+                assert "another process holds" in _error(form, read_only=False), form
+    finally:
+        _kill(writer)
+
+
+def test_after_a_killed_writer(named):
+    _kill(_writer(*named))
+    for path, forms in named.items():
+        for form in forms:
+            assert _records(form) == SAVED, form
+        _damage(path)
+        for form in (forms[1], forms[6]):
+            for read_only in (True, False):
+                message = _error(form, read_only=read_only)
+                assert f"copy {path} and {path}.wal together" in message, form
+                assert f"rename the log to {path}.wal.broken" in message, form
+                assert "put both copies back" in message, form
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs file permissions")
+def test_an_unreadable_file_keeps_the_engines_words(named):
+    _kill(_writer(*named))
+    for path, forms in named.items():
+        for blocked in (Path(f"{path}.wal"), path):
+            blocked.chmod(0)
+            for read_only in (True, False):
+                message = _error(forms[1], read_only=read_only)
+                assert message.startswith("IO exception: Cannot open file"), message
+                assert "rename" not in message and "another process" not in message
+            blocked.chmod(0o644)
+        assert _records(forms[1]) == SAVED
+
+
+def test_no_graph_and_no_graph_file(named):
+    for path, forms in named.items():
+        path.unlink()
+        assert "not found" in _error(forms[1], read_only=True)
+        path.write_bytes(b"something else" * 500)
+        Path(f"{path}.wal").write_bytes(b"records")
+        message = _error(forms[1], read_only=True)
+        assert "not a valid" in message and "rename" not in message
+
+
+SIMULATED = [
+    (MemoryError("std::bad_alloc"), "rename the log"),
+    (RuntimeError("std::bad_alloc"), "rename the log"),
+    (RuntimeError("Runtime exception: Cannot open database in read-only mode while checkpoint "
+                  "recovery is pending."), "stopped while it was saving"),
+    (RuntimeError("IO exception: Failed to load library: /wal/lock/libfts.lbug_extension"),
+     "extensions that are not installed"),
+    # The engine asks for these files to be kept; they may hold committed pages.
+    (RuntimeError("Runtime exception: Cannot recover checkpoint WAL /g.wal: shadow file /g.shadow "
+                  "is missing. Do not delete the WAL or shadow files; they hold committed pages."),
+     "Do not delete the WAL"),
+    (RuntimeError("Runtime exception: Cannot replay WAL /g.wal: the record at byte 9 matches its "
+                  "checksum but cannot be replayed, so it is not a torn tail."), "matches its"),
+    (RuntimeError("Something about a lock, a WAL checksum and READ ONLY 404"), "Something about"),
+]
+
+
+@pytest.mark.parametrize("living", [False, True])
+def test_simulated_errors(named, monkeypatch, living):
+    import ladybug
+
+    writer = _writer(*named)
+    if not living:
+        _kill(writer)
+    try:
+        for error, expected in SIMULATED:
+
+            def fail(*args, error=error, **kwargs):
+                raise error
+
+            with monkeypatch.context() as patch:
+                patch.setattr(ladybug, "Database", fail)
+                for forms in list(named.values())[:3]:
+                    message = _error(forms[1], read_only=True)
+                    if living and expected == "rename the log":
+                        assert "may have it open for writing" in message
+                    else:
+                        assert expected in message
+                    wanted = expected == "rename the log" and not living
+                    assert ("rename the log" in message) == wanted
+    finally:
+        _kill(writer)
+
+
+def test_a_failed_allocation_without_a_log_blames_no_log(named, monkeypatch):
+    import ladybug
+
+    def fail(*args, **kwargs):
+        raise MemoryError("std::bad_alloc")
+
+    monkeypatch.setattr(ladybug, "Database", fail)
+    with pytest.raises(MemoryError):
+        adapter._open_file(str(next(iter(named))), read_only=True)
+
+
+def test_who_may_be_writing(tmp_path: Path, empty_graph: Path, monkeypatch):
+    import ladybug
+
+    path = tmp_path / "graph.ladybug"
+    shutil.copy(empty_graph, path)
+    assert writer_may_be_open(path) is False
+    writer = _writer(path)
+    assert writer_may_be_open(path) is True  # another program, without our lock
+    _kill(writer)
+    assert writer_may_be_open(path) is False
+    own = ladybug.Database(str(path))
+    assert writer_may_be_open(path) is True  # this very process
+    assert writer_may_be_open(path) is True  # and asking did not release its lock
+    own.close()
+    assert writer_may_be_open(path) is False
+    assert writer_may_be_open(tmp_path / "missing") is True  # cannot tell
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "no-python"))
+    assert writer_may_be_open(path) is True  # cannot tell
+
+
+def test_a_log_beside_a_link_is_named_not_passed_over(tmp_path: Path, empty_graph: Path):
+    path, link = tmp_path / "graph.ladybug", tmp_path / "link.ladybug"
+    shutil.copy(empty_graph, path)
+    link.symlink_to(path)
+    _kill(_writer(link))  # the engine itself, like older versions, logs beside the link
+    assert Path(f"{link}.wal").stat().st_size
+    with pytest.raises(RuntimeError, match=r"is a link to.*copy.*move the log there"):
+        adapter.graph_file(link)
+    with pytest.raises(RuntimeError, match="is a link to"):
+        adapter.setup_database(link, quiet=True)
+    Path(f"{link}.wal").rename(f"{path}.wal")
+    assert _records(str(link)) == SAVED
