@@ -255,6 +255,31 @@ def test_reader_keeps_trying_after_an_open_failed(graph: Path, monkeypatch):
         asyncio.run(reader.close())
 
 
+def test_a_failed_client_does_not_hide_a_finished_writers_record(graph: Path, monkeypatch):
+    import ladybug
+
+    from kg_mcp.ladybug import build_ladybug_driver
+
+    reader = build_ladybug_driver(str(graph), read_only=True)
+    try:
+        driver = build_ladybug_driver(str(graph))
+        asyncio.run(save_city(driver, "Porto"))
+        asyncio.run(driver.close())
+        with monkeypatch.context() as patch:
+
+            def fail(*args, **kwargs):
+                raise RuntimeError("no client this time")
+
+            patch.setattr(ladybug, "AsyncConnection", fail)
+            with pytest.raises(RuntimeError, match="no client this time"):
+                reader.reopen_if_changed()
+        for _ in range(3):
+            reader.reopen_if_changed()
+            assert asyncio.run(find(reader, "Porto")) == ["Porto"]
+    finally:
+        asyncio.run(reader.close())
+
+
 def test_a_commit_while_the_reader_opens_is_not_missed(graph: Path, monkeypatch):
     from kg_mcp import ladybug as adapter
 

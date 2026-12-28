@@ -32,6 +32,8 @@ defaults, imports, snapshots, reviews and restores.
   that keep your data.
 - `kg-ladybug-setup` names the extension it could not install, the Ladybug version and
   what to do, instead of ending in a traceback.
+- `kg doctor` waits up to 120 seconds for the first embedding, because a freshly pulled
+  model has to load first; before, a slow first load failed the documented setup.
 
 ### Models
 

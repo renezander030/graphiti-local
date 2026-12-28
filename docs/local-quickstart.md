@@ -54,7 +54,8 @@ uv run --frozen kg doctor
 
 Setup installs the FTS and VECTOR extensions and creates four search indexes.
 The first call previews the work; `--apply` performs it. Doctor must show a
-reachable database and `nomic-embed-text returns 768 dimensions`. A fresh database
+reachable database and `nomic-embed-text returns 768 dimensions`. The first run can take
+up to two minutes while Ollama loads the model. A fresh database
 can warn that no embedder has been recorded yet; its first ingest records that.
 
 ## 3. Ingest one synthetic project note and ask a question
