@@ -6,6 +6,7 @@ sets a non-zero exit code, so a missing optional extra warns without blocking a 
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import socket
@@ -24,6 +25,8 @@ from kg_mcp.config import (
 )
 
 TIMEOUT = 8.0
+# The first embedding call after a start or a pull loads the model before it answers.
+EMBEDDER_TIMEOUT = 120.0
 OK = "ok"
 WARN = "warn"
 FAIL = "fail"
@@ -33,13 +36,41 @@ def _check(name: str, status: str, detail: str) -> dict[str, str]:
     return {"check": name, "status": status, "detail": detail}
 
 
+class _QuickConnect:
+    """Connect within ``TIMEOUT``; the request's own, longer limit is for the answer."""
+
+    def connect(self) -> None:
+        answer, self.timeout = self.timeout, TIMEOUT
+        super().connect()
+        self.sock.settimeout(answer)
+
+
+class _HTTPConnection(_QuickConnect, http.client.HTTPConnection):
+    pass
+
+
+class _HTTPSConnection(_QuickConnect, http.client.HTTPSConnection):
+    pass
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, request):
+        return self.do_open(_HTTPConnection, request)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, request):
+        return self.do_open(_HTTPSConnection, request)
+
+
 def _post_json(url: str, payload: dict[str, Any], api_key: str) -> Any:
     body = json.dumps(payload).encode("utf-8")
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     request = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+    opener = urllib.request.build_opener(_HTTPHandler, _HTTPSHandler)
+    with opener.open(request, timeout=EMBEDDER_TIMEOUT) as response:
         return json.loads(response.read().decode("utf-8"))
 
 
@@ -105,6 +136,13 @@ def check_embedder(settings: Settings) -> dict[str, str]:
         )
     except urllib.error.HTTPError as exc:
         return _check("embedder", FAIL, f"{url} returned HTTP {exc.code}")
+    except TimeoutError:  # connected, but no answer; a failed connection is a URLError
+        return _check(
+            "embedder",
+            FAIL,
+            f"{url} did not answer within {EMBEDDER_TIMEOUT:g} seconds; the model "
+            f"{settings.embedder.model} may still be loading, so run kg doctor again",
+        )
     except Exception as exc:
         return _check("embedder", FAIL, f"{url} unreachable: {exc}")
     try:
@@ -155,6 +193,8 @@ def check_database(settings: Settings) -> dict[str, str]:
         except Exception as exc:
             return _check("database", FAIL, f"neo4j {uri}: {exc}")
         return _check("database", OK, f"neo4j reachable at {uri}")
+    from kg_mcp.ladybug import inspect_database, setup_command
+
     # Resolve so the message names a real path; a relative path is read from the
     # working directory, which is rarely what the reader assumes.
     path = Path(settings.database.ladybug.path).expanduser().resolve()
@@ -163,12 +203,10 @@ def check_database(settings: Settings) -> dict[str, str]:
             "database",
             WARN,
             f"ladybug database not created yet at {path}; "
-            f"run kg-ladybug-setup --database {path} --apply",
+            f"run {setup_command(path)}",
         )
-    from kg_mcp.ladybug import inspect_database
-
     try:
-        report = inspect_database(str(path))
+        report = inspect_database(settings.database.ladybug.path)
     except Exception as exc:
         return _check("database", FAIL, f"ladybug database at {path} did not open: {exc}")
     if report["missing_extensions"]:
@@ -176,7 +214,7 @@ def check_database(settings: Settings) -> dict[str, str]:
             "database",
             FAIL,
             f"ladybug extension(s) not installed: {', '.join(report['missing_extensions'])}; "
-            f"run kg-ladybug-setup --database {path} --apply",
+            f"run {setup_command(path)}",
         )
     if report["missing_indexes"]:
         # Without these every search fails with a Binder exception; the setup command
@@ -185,7 +223,7 @@ def check_database(settings: Settings) -> dict[str, str]:
             "database",
             FAIL,
             f"ladybug full-text index(es) missing: {', '.join(report['missing_indexes'])}; "
-            f"run kg-ladybug-setup --database {path} --apply",
+            f"run {setup_command(path)}",
         )
     if report["index_problem"]:
         return _check("database", FAIL, report["index_problem"])

@@ -18,6 +18,7 @@ import hashlib
 import logging
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,11 @@ SETUP_HINT = "run kg-ladybug-setup --database PATH --apply"
 INDEX_READY = "graphiti-local full-text 1 ready"
 INDEX_WRITING = "graphiti-local full-text 1 writing"
 _INDEX_STATEMENT = re.compile(r"CREATE_FTS_INDEX\('([^']+)',\s*'([^']+)'")
+
+
+def setup_command(path: str | Path) -> str:
+    """The command that prepares or repairs this graph, ready to paste into a shell."""
+    return f"kg-ladybug-setup --database {shlex.quote(str(path))} --apply"
 
 
 def _alias_kuzu() -> Any:
@@ -89,7 +95,7 @@ def extension_status(database: str | Path | None = None) -> dict[str, Any]:
         "installed": [name for name in EXTENSIONS if name not in missing],
         "missing": missing,
         "ok": not missing,
-        "fix": f"kg-ladybug-setup --database {target} --apply" if missing else None,
+        "fix": setup_command(target) if missing else None,
     }
 
 
@@ -133,7 +139,7 @@ def install_extension(connection: Any, extension: str) -> None:
         connection.execute(f"INSTALL {extension}")
         connection.execute(f"LOAD EXTENSION {extension}")
     except Exception as exc:
-        if "404" in str(exc):
+        if str(exc).startswith(_NOT_DOWNLOADABLE):
             advice = (
                 "this extension is not offered for download for this ladybug version and "
                 "platform; upgrade graphiti-local to a release that uses a newer ladybug, "
@@ -213,7 +219,7 @@ def index_problem(connection: Any, path: str) -> str | None:
     state = index_state(connection)
     if state == INDEX_READY:
         return None
-    fix = f"run kg-ladybug-setup --database {path} --apply to rebuild its search indexes"
+    fix = f"run {setup_command(path)} to rebuild its search indexes"
     if state == INDEX_WRITING:
         return (
             f"a writer stopped without closing the ladybug database {path}, so searches would "
@@ -225,54 +231,153 @@ def index_problem(connection: Any, path: str) -> str | None:
     )
 
 
+# How the engine (0.24) begins its messages. A path only ever comes after these words, so no
+# folder or file name can be taken for one of them. An error that is not listed is unknown.
+_NOT_FOUND = "Cannot create an empty database under READ ONLY mode."
+_EXTENSION = "IO exception: Failed to load library: "
+_LOCKED = "IO exception: Could not set lock on file : "
+_PENDING = (
+    "Runtime exception: Cannot open database in read-only mode while checkpoint recovery is pending"
+)
+_NOT_REPLAYED = "Runtime exception: Cannot replay WAL "
+_DAMAGED = re.compile(
+    r"\.wal: (?:the record at byte \d+|the WAL header) "
+    r"is damaged and intact records follow it, so it is not a torn tail"
+)
+# The engine also fails this way on some logs, among them logs of killed 0.19 writers.
+_NO_MEMORY = "std::bad_alloc"
+# Messages that end in advice nobody can undo: cut the log, delete it, or create the graph
+# anew. Each is the engine's beginning, the graph's path, and the engine's words after it, in
+# which the advice stands between the two groups.
+_NO_HEADER = re.compile(
+    r"( but no valid database header\. The database is corrupted), please recreate it(\.)"
+)
+_WITH_ADVICE = (
+    (
+        _NOT_REPLAYED,
+        re.compile(
+            r"(\.wal(?:\.checkpoint)?: .*?) To open the database without the transactions from "
+            r"that point on, truncate the WAL to \d+ bytes\.(.*)",
+            re.S,
+        ),
+    ),
+    (
+        "Runtime exception: Database ID for temporary file '",
+        re.compile(
+            r"((?:\.[a-z]+)+' does not match the current database\..*?) If it is safe to do so, "
+            r"please delete this file and restart the database\.()"
+        ),
+    ),
+    ("Runtime exception: Found a shadow file for database ", _NO_HEADER),
+    ("Runtime exception: Found checkpoint recovery artifacts for database ", _NO_HEADER),
+)
+_NOT_DOWNLOADABLE = "IO exception: HTTP Returns: 404,"
+
+
+def graph_file(path: str | Path) -> str:
+    """The graph file behind ``path``. The engine keeps the log beside the name it is given.
+
+    Opened through a link, a graph would come up without the records in its log, so the link
+    is followed first. A log that already lies beside a link is named, never passed over.
+    """
+    if str(path) == ":memory:":
+        return ":memory:"
+    given = os.path.abspath(os.path.expanduser(path))
+    real = os.path.realpath(given)
+    stray = Path(f"{given}.wal")
+    if os.path.realpath(stray) != f"{real}.wal" and stray.exists() and stray.stat().st_size:
+        raise RuntimeError(
+            f"{given} is a link to {real}, but records are waiting in the log {stray} beside "
+            f"the link. Stop every program that uses this graph and copy {real} and every "
+            f"file named {real}.* or {given}.* to another folder. If there is no {real}.wal, "
+            f"move the log there, then run {setup_command(real)}"
+        )
+    return real
+
+
+def _without_advice(message: str, path: str) -> str:
+    """The engine's message without its irreversible advice; any other text as it is.
+
+    Only what stands after the graph's path is looked at, so the path decides nothing.
+    """
+    for beginning, words in _WITH_ADVICE:
+        if message.startswith(beginning + path):
+            found = words.fullmatch(message, len(beginning + path))
+            if found:
+                return beginning + path + found[1] + found[2]
+    return message
+
+
+def _explain(exc: Exception, path: str) -> str | None:
+    """What a failed open means and what to do, or ``None`` when the engine's words stand."""
+    from kg_mcp.write_lock import writer_is_open, writer_may_be_open
+
+    message = _without_advice(str(exc), path)
+    setup = f"run {setup_command(path)}"
+    if message.startswith(_NOT_FOUND):
+        return f"ladybug database not found at {path}; {SETUP_HINT}"
+    if message.startswith(_EXTENSION):
+        return (
+            f"the log of {path} needs Ladybug extensions that are not installed; {setup}. "
+            f"Cause: {message}"
+        )
+    if message.startswith(_LOCKED):
+        return (
+            f"another process holds {path} open for writing (an ingest, a drain or a "
+            "server older than 0.3.0); wait for it to finish"
+        )
+    if message.startswith(_PENDING):
+        if writer_is_open(path):
+            return f"a writer is saving the ladybug database {path}; try again in a moment"
+        return (
+            f"a writer stopped while it was saving the ladybug database {path}; "
+            f"{setup} to finish that"
+        )
+    no_memory = isinstance(exc, MemoryError) or message == _NO_MEMORY
+    log = Path(f"{path}.wal")
+    known = _NOT_REPLAYED + path
+    damaged = message.startswith(known) and _DAMAGED.match(message, len(known))
+    if not (damaged or (no_memory and log.exists() and log.stat().st_size)):
+        return None if message == str(exc) else message
+    cause = f"Cause: {message or type(exc).__name__}"
+    if writer_may_be_open(path):
+        return (
+            f"the graph {path} does not open now, and a program may have it open for writing. "
+            "Wait until that program has finished, or stop it, then try again. Leave the files "
+            f"as they are. {cause}"
+        )
+    first = "If this machine is short of memory, free some and try again. " if no_memory else ""
+    return (
+        f"the write-ahead log {log} cannot be read, so the graph does not open. A writer was "
+        f"stopped before it closed the graph. {first}To open the graph without that log: stop "
+        f"every program that uses the graph, copy {path} and {log} together to another "
+        f"folder, rename the log to {log}.broken, then {setup}. The graph then opens as of its "
+        "last checkpoint; ingest what was written after that again with --no-resume. To undo "
+        f"this, stop every program again and put both copies back, which also drops what was "
+        f"written since. {cause}"
+    )
+
+
 def _open_file(path: str, *, read_only: bool) -> Any:
-    """Open the file; when its write-ahead log cannot be replayed, say how to keep the data."""
+    """Open the graph file; a failure the engine describes clearly also names the way out."""
     ladybug = _alias_kuzu()
     try:
         return ladybug.Database(path, read_only=read_only)
     except Exception as exc:
-        message = str(exc)
-        log = Path(f"{path}.wal")
-        if "Failed to load library" in message:
-            raise RuntimeError(
-                f"the write-ahead log of {path} needs Ladybug extensions that are not "
-                f"installed; run kg-ladybug-setup --database {path} --apply"
-            ) from exc
-        unreadable = isinstance(exc, MemoryError) or re.search(
-            r"\bWAL\b|checksum|bad_alloc|is inconsistent", message, re.I
-        )
-        if unreadable and log.exists() and log.stat().st_size:
-            # The engine reports some damaged logs as a failed memory allocation.
-            memory = isinstance(exc, MemoryError) or "bad_alloc" in message
-            first = (
-                "If this machine is short of memory, free some and try again. " if memory else ""
-            )
-            raise RuntimeError(
-                f"the write-ahead log {log} cannot be read, so the graph does not open. A "
-                f"writer was stopped before it closed the graph. {first}Stop every program that "
-                f"uses this graph, rename the log to {log}.broken and keep it, then run "
-                f"kg-ladybug-setup --database {path} --apply. The graph then opens as of its "
-                "last checkpoint; what was written after that is missing and has to be "
-                f"ingested again with --no-resume. Cause: {message or type(exc).__name__}"
-            ) from exc
-        raise
+        explained = _explain(exc, path)
+        if explained is None:
+            raise
+        if _without_advice(str(exc), path) != str(exc):
+            # A traceback would show the advice; the full text is still in ``__context__``.
+            raise RuntimeError(explained) from None
+        raise RuntimeError(explained) from exc
 
 
 def open_database(path: str, *, read_only: bool) -> tuple[Any, Any]:
     """Open the file and load the extensions; the messages name the fix, not the symptom."""
     ladybug = _alias_kuzu()
-    try:
-        database = _open_file(path, read_only=read_only)
-    except RuntimeError as exc:
-        message = str(exc)
-        if read_only and "READ ONLY" in message.upper():
-            raise RuntimeError(f"ladybug database not found at {path}; {SETUP_HINT}") from exc
-        if "lock" in message.lower():
-            raise RuntimeError(
-                f"another process holds {path} open for writing (an ingest, a drain or a "
-                "server older than 0.3.0); wait for it to finish"
-            ) from exc
-        raise
+    path = graph_file(path)
+    database = _open_file(path, read_only=read_only)
     connection = ladybug.Connection(database)
     missing = load_extensions(connection)
     if missing:
@@ -300,6 +405,7 @@ def inspect_database(path: str) -> dict[str, Any]:
     ladybug = _alias_kuzu()
     from kg_mcp.write_lock import writer_is_open
 
+    path = graph_file(path)
     database = _open_file(path, read_only=True)
     connection = ladybug.Connection(database)
     try:
@@ -326,7 +432,7 @@ def build_ladybug_driver(path: str, *, read_only: bool = False):
 
     class LadybugDriver(KuzuDriver):
         def __init__(self, database_path: str, *, read_only: bool):
-            self.path = os.path.expanduser(database_path)
+            self.path = graph_file(database_path)
             self.read_only = read_only
             self.open_lock = None
             self.beside_writer = False
@@ -342,6 +448,8 @@ def build_ladybug_driver(path: str, *, read_only: bool = False):
             # A second look, because a writer may close cleanly between opening the file
             # and asking whether that writer still lives.
             for last_look in (False, True):
+                # Before the open, so a commit made meanwhile counts as a change.
+                seen = signature(self.path)
                 database, connection = open_database(self.path, read_only=self.read_only)
                 try:
                     problem = self._prepare(database, connection)
@@ -357,9 +465,8 @@ def build_ladybug_driver(path: str, *, read_only: bool = False):
                 if not problem:
                     break
                 database.close()
-            self.db = database
-            self.opened = signature(self.path)
-            self.client = ladybug.AsyncConnection(self.db, max_concurrent_queries=1)
+            client = ladybug.AsyncConnection(database, max_concurrent_queries=1)
+            self.db, self.client, self.opened = database, client, seen
 
         def _prepare(self, database: Any, connection: Any) -> str | None:
             """Ready a writer's graph, or say why a reader's searches would miss facts."""
@@ -395,6 +502,9 @@ def build_ladybug_driver(path: str, *, read_only: bool = False):
             writer_ended = self.beside_writer and not writer_is_open(self.path)
             if current == self.opened and not writer_ended:
                 return False
+            # Until an attach succeeds, every call tries again: the old handle would answer
+            # without the records that made this one necessary.
+            self.opened = None
             self._attach()
             return True
 
@@ -443,7 +553,7 @@ def setup_main() -> None:
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--lock-timeout", type=float, default=30.0)
     args = parser.parse_args()
-    target = args.database.expanduser().resolve()
+    target = args.database.expanduser().absolute()
     if not args.apply:
         print(
             "would install the FTS and VECTOR extensions, create the schema and the "
@@ -479,6 +589,7 @@ def setup_database(
 
     from kg_mcp.write_lock import ladybug_path_lock
 
+    target = Path(graph_file(target))
     target.parent.mkdir(parents=True, exist_ok=True)
     with ladybug_path_lock(target, lock_timeout):
         # Install before the graph is opened. A write-ahead log left by an older engine asks
