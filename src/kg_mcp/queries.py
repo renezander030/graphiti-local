@@ -51,44 +51,30 @@ async def collect(graph: Any, settings: Any, groups: list[str], fetch: Any) -> l
     return list(found.values())
 
 
-def rank_merged(results: Any, limit: int) -> Any:
-    """Search results ranked best first across groups and cut to ``limit``.
-
-    graphiti-core searches each FalkorDB group on its own and concatenates the
-    per-group results, so the first group's weak matches come before the next group's
-    strong ones and the list grows to groups x limit (getzep/graphiti#2014). Each kind
-    is reordered by its reranker score, one copy per uuid at its best score.
-    """
-    from graphiti_core.search.search_config import SearchResults
-
-    ranked: dict[str, Any] = {}
-    for kind, scored in (
-        ("edges", "edge_reranker_scores"),
-        ("nodes", "node_reranker_scores"),
-        ("episodes", "episode_reranker_scores"),
-        ("communities", "community_reranker_scores"),
-    ):
-        items, scores = getattr(results, kind), getattr(results, scored)
-        if len(scores) != len(items):  # no comparable scores: keep the order, cut only
-            scores = [0.0] * len(items)
-        best: dict[str, tuple[Any, float]] = {}
-        for item, score in zip(items, scores, strict=True):
-            if item.uuid not in best or score > best[item.uuid][1]:
-                best[item.uuid] = (item, score)
-        top = sorted(best.values(), key=lambda pair: pair[1], reverse=True)[:limit]
-        ranked[kind] = [item for item, _ in top]
-        ranked[scored] = [score for _, score in top]
-    return SearchResults(**ranked)
-
-
 async def ranked_search(
     graph: Any, settings: Any, query: str, config: Any, groups: list[str] | None, **kwargs: Any
 ) -> Any:
     """``graph.search_`` whose results over several FalkorDB groups are ranked as one list."""
-    result = await graph.search_(query, config=config, group_ids=groups, **kwargs)
-    if settings.database.provider == "falkordb" and groups and len(groups) > 1:
-        return rank_merged(result, config.limit)
-    return result
+    search = graph.search_(query, config=config, group_ids=groups, **kwargs)
+    if settings.database.provider != "falkordb" or not groups or len(groups) < 2:
+        return await search
+
+    from kg_mcp.group_ranking import rank_across_groups, uses_vectors
+
+    async def embed() -> list[float] | None:
+        if not uses_vectors(config):
+            return None
+        return await graph.embedder.create(input_data=[query.replace("\n", " ")])
+
+    result, vector = await asyncio.gather(search, embed())
+    return await rank_across_groups(
+        result,
+        group_scopes(graph, settings, groups),
+        query,
+        config,
+        vector,
+        kwargs.get("center_node_uuid"),
+    )
 
 
 async def search_facts(
