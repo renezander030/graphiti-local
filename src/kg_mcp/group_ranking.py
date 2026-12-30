@@ -39,8 +39,10 @@ MAX_READ = 20_000
 QUESTIONS = 4
 ANSWERS = 100
 NAMED_WORDS = 16
-# A candidate with more words than this is asked about as a whole, not word by word.
+# A candidate with more words than this is not asked about word by word. Only this many of its
+# words are, those that begin most like the query word, and then the candidate as a whole.
 MOST_WORDS = 64
+ALIKE_WORDS = 8
 # How long one addition to a search may take before the search goes on without it.
 MAX_SECONDS = 5.0
 
@@ -165,8 +167,13 @@ CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 WORD = re.compile(r"""(?:\\.|[^\\ \t,./(){}\[\]:;~!@#$%^&*\-=+|'`"<>?])+|\\""")
 
 
+# It also drops a backslash before a letter or digit, and one at the very end.
+DROPPED = re.compile(r"\\(?=[^\W_]|$)")
+
+
 def _words(text: str) -> list[str]:
-    return list(dict.fromkeys(WORD.findall(CONTROL.sub("", text))))
+    words = (DROPPED.sub("", word) for word in WORD.findall(CONTROL.sub("", text)))
+    return list(dict.fromkeys(word for word in words if word))
 
 
 def _same(word: str, other: str) -> bool:
@@ -185,7 +192,7 @@ class Text(NamedTuple):
         values = (getattr(item, name, None) for name in names)
         fields = tuple(str(getattr(value, "value", value) or "") for value in values)
         found = dict.fromkeys(word for text in fields for word in _words(text))
-        # A word with a backslash cannot be named safely in a full-text query.
+        # A word that still has a backslash cannot be named safely in a full-text query.
         words = tuple(word for word in found if "\\" not in word)
         return cls(fields, words, complete and len(words) == len(found))
 
@@ -239,8 +246,11 @@ async def _holders(
       this one.
     - There is one for each word of the text: none of them is a form of the query word.
 
-    A long text, or one with a word that cannot be named, is asked about as a whole: records
-    with its words, with and without the query word. One with the very same texts settles it.
+    In a long text only a few words are asked about, those that begin most like the query word.
+    One of them can show that the text holds it, but not that the text lacks it. What this
+    leaves open, there and in a text with a word that cannot be named, is asked about the text
+    as a whole: records with its words, with and without the query word. One with the very same
+    texts settles it.
 
     ``None``: not settled. More than ``ANSWERS`` records with other texts share the words of
     such a text, both with and without the query word.
@@ -266,19 +276,25 @@ async def _holders(
             and (len(text.words) <= MOST_WORDS or not short)
         ]
 
-    def likeness(own: str, word: str) -> int:
-        return len(commonprefix([own.lower(), word.lower()]))
+    def alike(text: Text, word: str) -> list[str]:
+        def order(own: str) -> tuple[int, int]:
+            return -len(commonprefix([own.lower(), word.lower()])), abs(len(own) - len(word))
 
-    # The most similar word first: when it is a form of the query word, the rest is not asked.
-    short = open_pairs(short=True)
+        if len(text.words) <= MOST_WORDS:
+            return [min(text.words, key=order)]
+        return sorted((own for own in text.words if order(own)[0]), key=order)[:ALIKE_WORDS]
+
+    # The most similar words first: when one is a form of the query word, the rest is not asked.
     await separate(
-        [(max(text.words, key=lambda own: likeness(own, word)), word) for word, text in short]
+        [(own, word) for word, text in open_pairs(short=False) for own in alike(text, word)]
     )
     for first in (True, False):
-        for word, text in open_pairs(short=True):
+        for word, text in open_pairs(short=False):
             if any(apart.get((own, word)) is False for own in text.words):
                 settled[word, text] = True
-            elif not first and text.complete and _words(word) == [word]:
+            elif first or len(text.words) > MOST_WORDS:
+                continue
+            elif text.complete and _words(word) == [word]:
                 settled[word, text] = False
         if first:
             await separate([(own, word) for word, text in open_pairs(True) for own in text.words])

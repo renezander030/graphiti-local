@@ -33,6 +33,7 @@ from graphiti_core.search.search_config_recipes import EDGE_HYBRID_SEARCH_RRF
 
 from kg_mcp import queries
 from kg_mcp.config import Settings
+from kg_mcp.group_ranking import _words
 from kg_mcp.reranker import PassthroughReranker
 from kg_mcp.retrieval import keyword_edge_search_config
 
@@ -86,6 +87,21 @@ def _node(text: str, group: str) -> EntityNode:
 FORMS = {"running": "run", "runs": "run", "pumps": "pump", "calibrations": "calibration"}
 FORMS |= {"orchids": "orchid", "plants": "plant", "lists": "list", "catalogues": "catalogue"}
 
+# The words FalkorDB 6.4.1 stores for a text, written down from its answers: which query words
+# found the text, and which did not. "runn\ing", "house\" and "a\-b" were not asked about one by
+# one; they stand for the same three cases as "foo\bar", "end\" and "foo\-bar".
+STORED = {
+    "foo\tbar": ["foo", "bar"],
+    "foo\nbar": ["foobar"],
+    "foo\\bar": ["foobar"],
+    "runn\\ing": ["running"],
+    "end\\": ["end"],
+    "house\\": ["house"],
+    "foo\\-bar": ["foo\\-bar"],
+    "a\\-b": ["a\\-b"],
+    "a\\ b": ["a\\ b"],
+}
+
 
 class Index:
     """A group's full-text index: runs of equal facts, in the order they were created."""
@@ -97,8 +113,9 @@ class Index:
         self.size = sum(count for count, _ in facts)
 
     def words(self, fact: str) -> set[str]:
-        text = f"RELATES_TO {self.also} {fact}"
-        words = re.split(r"[ ,.-]+", text.replace("\n", "").lower())
+        words = []
+        for part in f"RELATES_TO {self.also} {fact}".replace("\n", "").lower().split(" "):
+            words += STORED.get(part) or re.split(r"[,.-]+", part)
         return {FORMS.get(word, word) for word in words}
 
     def find(self, query: str, most: int) -> list[tuple[int, int, str]]:
@@ -493,8 +510,67 @@ def test_a_word_is_told_apart_where_many_other_texts_share_the_words(full, monke
     assert not caplog.records
 
 
+OPENING = " ".join(f"descriptor{number:04}" for number in range(16))
+LONG = " ".join(f"descriptor{number:04}" for number in range(70))
+
+
+@pytest.mark.parametrize("ending", ["running pump", "rung rune runt runway running pump"])
+def test_a_long_text_holds_a_word_form_that_many_texts_like_it_hold_too(
+    ending, monkeypatch, caplog
+):
+    crowd = [(11_000, f"{OPENING} run other"), (130, f"{OPENING} pebble"), (20_000, "Pump")]
+    full = f"{LONG} {ending}"
+    assert _best_first(monkeypatch, "run pump", full, "Run", *crowd, (1, full))
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("ending", ["pump", "rung runway pump"])
+def test_a_long_text_that_lacks_the_word_stays_behind_a_full_match(ending, monkeypatch, caplog):
+    crowd = [(11_000, f"{OPENING} run other"), (130, f"{OPENING} pebble"), (20_000, "Pump")]
+    lacking = f"{LONG} {ending}"
+    assert not _best_first(monkeypatch, "run pump", lacking, "Run pump", *crowd, (1, lacking))
+    assert "could not tell whether results hold 1 words of the query" in caplog.text
+
+
+def test_a_long_text_asks_about_a_fixed_number_of_words(monkeypatch):
+    asked = []
+    find = Index.find
+
+    def noting(self, query, most):
+        asked.append(query)
+        return find(self, query, most)
+
+    monkeypatch.setattr(Index, "find", noting)
+    text = " ".join(f"runway{number}" for number in range(300)) + " pump"
+    crowd = [(30_000, "Running"), (30_000, "Pump")]
+    assert not _best_first(monkeypatch, "run pump", text, "Run pump", *crowd, (1, text))
+    single = {query for query in asked if re.fullmatch(r"\(\S+\) -\(run\)", query)}
+    assert len(single) == 8
+
+
+@pytest.mark.parametrize(("text", "words"), STORED.items())
+def test_a_text_is_split_into_the_words_the_index_stores(text, words):
+    assert _words(text) == words
+
+
+def test_a_word_form_with_a_backslash_in_it_counts_as_held(monkeypatch, caplog):
+    """The index drops the backslash and finds this text for "run"."""
+    crowd = [(30_000, "Running pump yard"), (30_000, "Broken pump yard")]
+    full = "runn\\ing pump"
+    assert _best_first(monkeypatch, "run pump", full, "Run", *crowd, (1, full))
+    assert not caplog.records
+
+
+def test_a_backslash_at_the_end_leaves_no_word_open(monkeypatch, caplog):
+    crowd = [(30_000, "Running pump house yard"), (30_000, "Broken pump house yard")]
+    lacking = "Pump house\\"
+    assert not _best_first(monkeypatch, "run pump", lacking, "Run pump", *crowd, (1, lacking))
+    assert not caplog.records
+
+
 def test_a_word_that_cannot_be_settled_is_reported(monkeypatch, caplog):
-    full = "Pump a\\b"
+    """A backslash before a sign stays part of the word, which then cannot be asked about."""
+    full = "Pump a\\-b"
     crowd = [(30_000, "Running pump yard"), (30_000, "Broken pump yard"), (1, full)]
     assert not _best_first(monkeypatch, "run pump", full, "Run pump", *crowd)
     assert "could not tell whether results hold 1 words of the query" in caplog.text
