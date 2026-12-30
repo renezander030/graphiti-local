@@ -29,6 +29,7 @@ from graphiti_core.driver.falkordb.fulltext import build_falkor_fulltext_query
 from graphiti_core.edges import EntityEdge
 from graphiti_core.nodes import EntityNode
 from graphiti_core.search.search_config import SearchConfig, SearchResults
+from graphiti_core.search.search_config_recipes import EDGE_HYBRID_SEARCH_RRF
 
 from kg_mcp import queries
 from kg_mcp.config import Settings
@@ -57,10 +58,8 @@ HYBRID_RESULTS = {
 HOLDERS = {
     "big": {"orchid": (1, [WEAK])},
     "small": {word: (2, [STRONG, ALSO_STRONG]) for word in ("orchid", "pump", "calibration")},
-    # The candidate is not among the first records read, so only its text can tell.
-    "huge": {word: (150_000, []) for word in [*LONG_QUERY.split(), "orchids", "plant"]},
 }
-TOTALS = {"big": 61, "small": 2, "huge": 150_000}
+TOTALS = {"big": 61, "small": 2}
 SIMILARITY = {
     "big": {WEAK: 0.661248373107314},
     "small": {ALSO_STRONG: 0.980754405261834, STRONG: 0.99009399572486},
@@ -81,6 +80,44 @@ def _edge(text: str, group: str) -> EntityEdge:
 
 def _node(text: str, group: str) -> EntityNode:
     return EntityNode(uuid=text, name=text, group_id=group, created_at=NOW)
+
+
+# Word forms FalkorDB 6.4.1 joins, as it answered. It does not join leaf and leaves.
+FORMS = {"running": "run", "runs": "run", "pumps": "pump", "calibrations": "calibration"}
+FORMS |= {"orchids": "orchid", "plants": "plant", "lists": "list", "catalogues": "catalogue"}
+
+
+class Index:
+    """A group's full-text index: runs of equal facts, in the order they were created."""
+
+    def __init__(self, *facts: tuple[int, str], also: str = "", near: dict | None = None):
+        self.facts = facts
+        self.near = near or {}
+        self.also = also
+        self.size = sum(count for count, _ in facts)
+
+    def words(self, fact: str) -> set[str]:
+        text = f"RELATES_TO {self.also} {fact}"
+        words = re.split(r"[ ,.-]+", text.replace("\n", "").lower())
+        return {FORMS.get(word, word) for word in words}
+
+    def find(self, query: str, most: int) -> list[tuple[int, int, str]]:
+        """The first records found, as (count, last id, fact): ``(a b) -(c)`` or one word."""
+        wanted = {True: set(), False: set()}
+        for sign, words in re.findall(r"(-?)\(([^)]*)\)", query) or [("", query)]:
+            wanted[not sign] |= {FORMS.get(word, word) for word in words.lower().split()}
+        found, start = [], 0
+        for count, fact in self.facts:
+            held = self.words(fact)
+            if most and wanted[True] <= held and not wanted[False] & held:
+                taken = min(count, most)
+                most -= taken
+                found.append((taken, start + taken - 1, fact))
+            start += count
+        return found
+
+
+HUGE_GROUPS = {"huge": Index((150_000, HUGE))}
 
 
 class Server:
@@ -121,6 +158,8 @@ class RecordedDriver:
 
     def _answer(self, query, params):
         group = self._database.split("-")[0]
+        if group in HUGE_GROUPS:
+            return self._search(HUGE_GROUPS[group], query, params)
         if "db.idx.fulltext" in query:
             limit = re.search(r"LIMIT (\d+)", query)
             most = int(limit.group(1)) if limit else 10**9
@@ -134,10 +173,6 @@ class RecordedDriver:
                 for word, (found, uuids) in HOLDERS[group].items()
                 if word in params["words"]
             ]
-            read = sum(row["found"] for row in rows)
-            self.server.most_read = max(self.server.most_read, read)
-            if read > 1_000_000:
-                raise RuntimeError("Query timed out")
             return rows
         if "vec.cosineDistance" in query:
             return [
@@ -147,6 +182,43 @@ class RecordedDriver:
             ]
         name = re.search(r"count\(x\) AS (total|size)", query).group(1)
         return [{name: TOTALS[group]}]
+
+    def _search(self, index, query, params):
+        if "db.indexes" in query:
+            types = {name: ["RANGE", "FULLTEXT"] for name in ("name", "fact")}
+            types |= {"group_id": ["RANGE", "FULLTEXT"] if index.also else ["RANGE"]}
+            return [{"label": "RELATES_TO", "types": types}]
+        if "vec.cosineDistance" in query:
+            return [
+                {"uuid": uuid, "score": index.near[uuid]}
+                for uuid in params["uuids"]
+                if uuid in index.near
+            ]
+        if "db.idx.fulltext" not in query:
+            return [{re.search(r"count\(x\) AS (total|size)", query).group(1): index.size}]
+        if "AS held" in query:
+            if self.server.broken == "slow count":
+                raise RuntimeError("Query timed out")
+            return [{"held": sum(count for count, _, _ in index.find(params["word"], 10**9))}]
+        limit = re.search(r"LIMIT (\d+)", query)
+        most = int(limit.group(1)) if limit else 10**9
+        rows, read = [], 0
+        for number, text, fields in params.get("questions", []):
+            found = index.find(text, most)
+            read += sum(count for count, _, _ in found)
+            same = sum(count for count, _, fact in found if fact in fields)
+            rows.append({"number": number, "found": sum(f[0] for f in found), "same": same})
+        for word in params.get("words", []):
+            found = index.find(word, most)
+            uuids = [fact for count, last, fact in found if count == 1 and fact in params["uuids"]]
+            total = sum(count for count, _, _ in found)
+            last = found[-1][1] if found else None
+            rows.append({"word": word, "found": total, "last": last, "uuids": uuids})
+            read += total
+        self.server.most_read = max(self.server.most_read, read)
+        if read > 1_000_000:
+            raise RuntimeError("Query timed out")
+        return rows
 
 
 class RecordedGraph:
@@ -270,11 +342,17 @@ def test_a_search_keeps_its_results_when_an_added_lookup_fails(search, broken, c
     assert "ranking across groups goes on without" in caplog.text
 
 
-def test_a_search_keeps_its_results_when_a_huge_groups_size_is_unknown(caplog):
+@pytest.mark.parametrize("broken", ["db.indexes", "AS held", "$questions"])
+def test_a_search_keeps_its_results_when_a_huge_group_cannot_be_asked(broken, monkeypatch, caplog):
+    monkeypatch.setitem(HUGE_GROUPS, "large", Index((90_000, "Amber"), (9_000, "Running")))
+    monkeypatch.setitem(HUGE_GROUPS, "little", Index((1, "Cobalt run")))
     graph = RecordedGraph()
-    graph.driver.server.broken = "AS size"
-    found, _ = _facts(["huge", "small"], 3, graph=graph, query=LONG_QUERY, keyword=True)
-    assert sorted(found) == sorted([HUGE, STRONG, ALSO_STRONG])
+    graph.driver.server.broken = broken
+    edges = [_edge("Amber", "large"), _edge("Cobalt run", "little")]
+    found = SearchResults(edges=edges, edge_reranker_scores=[1.0, 1.0])
+    config = keyword_edge_search_config(9)
+    ranked = _ranked(found, config, "amber cobalt runs", ("large", "little"), graph)
+    assert {edge.fact for edge in ranked.edges} == {"Amber", "Cobalt run"}
     assert "ranking across groups goes on without the keyword lookup" in caplog.text
 
 
@@ -306,16 +384,120 @@ def test_a_running_server_answers_before_during_and_after_a_failure(broken, monk
     assert after == before
 
 
-def _ranked(result, config):
-    graph = RecordedGraph()
+def _ranked(result, config, query=QUERY, groups=("big", "small"), graph=None):
+    graph = graph or RecordedGraph()
 
     async def search_(*_args, **_kwargs):
         return result
 
     graph.search_ = search_
-    return asyncio.run(
-        queries.ranked_search(graph, Settings(), QUERY, config, ["big", "small"])
-    )
+    return asyncio.run(queries.ranked_search(graph, Settings(), query, config, list(groups)))
+
+
+def _best_first(monkeypatch, query, full, partial, *facts):
+    """Whether ``full`` of a group with these facts comes before ``partial`` of a small one."""
+    first = []
+    # An index may have been built with or without the name of the group.
+    for groups, named in itertools.product([("large", "little"), ("little", "large")], [1, 0]):
+        monkeypatch.setitem(HUGE_GROUPS, "large", Index(*facts, also="large" * named))
+        monkeypatch.setitem(HUGE_GROUPS, "little", Index((1, partial), also="little" * named))
+        edges = {"large": _edge(full, "large"), "little": _edge(partial, "little")}
+        found = SearchResults(
+            edges=[edges[group] for group in groups], edge_reranker_scores=[1.0, 1.0]
+        )
+        ranked = _ranked(found, keyword_edge_search_config(9), query, groups)
+        assert len(ranked.edges) == 2
+        first.append(ranked.edges[0].fact)
+    assert len(set(first)) == 1, "the order the groups are named in plays no part"
+    return first[0] == full
+
+
+@pytest.mark.parametrize(
+    ("query", "full", "partial", "others"),
+    [
+        ("run pump", "Running pump", "Run", ("Pump", "Running")),
+        ("run pump", "Running pump", "Pump", ("Pump", "Running")),
+        ("calibration pumps", "Calibrations pump", "Calibration", ("Pump", "Calibrations")),
+    ],
+)
+@pytest.mark.parametrize("created", ["first", "last"])
+def test_a_full_match_in_a_huge_group_stays_ahead_of_a_partial_one(
+    query, full, partial, others, created, monkeypatch, caplog
+):
+    rest = [(30_000, fact) for fact in others]
+    facts = [(1, full), *rest] if created == "first" else [*rest, (1, full)]
+    assert _best_first(monkeypatch, query, full, partial, *facts)
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("counts", [(26_000, 400_000), (400_000, 26_000)])
+@pytest.mark.parametrize("facts", [("Pump", "Running"), ("Running", "Pump")])
+@pytest.mark.parametrize("partial", ["Run", "Pump"])
+def test_word_frequencies_do_not_put_a_partial_match_first(counts, facts, partial, monkeypatch):
+    group = [*zip(counts, facts, strict=True), (1, "Running pump")]
+    assert _best_first(monkeypatch, "run pump", "Running pump", partial, *group)
+
+
+CROWD = {"rare": (26_000, "Cobalt"), "none": (4_000, "Quartz"), "common": (70_000, "Amber")}
+
+
+@pytest.mark.parametrize("order", itertools.permutations(CROWD))
+@pytest.mark.parametrize("deleted", [0, 10_000])
+def test_the_rarer_word_weighs_more_wherever_its_records_stand(order, deleted, monkeypatch):
+    crowd = [CROWD[name] for name in order]
+    crowd = [(count - deleted if fact == "Amber" else count, fact) for count, fact in crowd]
+    assert _best_first(monkeypatch, "amber cobalt", "Cobalt", "Amber", *crowd, (1, "Cobalt"))
+
+
+@pytest.mark.parametrize("order", itertools.permutations(CROWD))
+def test_a_full_match_stays_ahead_with_vectors_whatever_the_record_order(order, monkeypatch):
+    near = {"Amber cobalt": 0.7, "Cobalt": 0.61, "Amber": 0.9}
+    crowd = [CROWD[name] for name in order]
+    large = Index(*crowd, (1, "Amber cobalt"), (1, "Cobalt"), also="large", near=near)
+    monkeypatch.setitem(HUGE_GROUPS, "large", large)
+    little = Index((1, "Amber"), also="little", near=near)
+    monkeypatch.setitem(HUGE_GROUPS, "little", little)
+    for groups in itertools.permutations(["large", "little"]):
+        # The common partial match has the smaller uuid, which decides where scores are equal.
+        edges = [_edge("Amber cobalt", "large"), _edge("Cobalt", "large"), _edge("Amber", "little")]
+        found = SearchResults(edges=edges, edge_reranker_scores=[2.0, 1.0, 2.0])
+        config = EDGE_HYBRID_SEARCH_RRF.model_copy(update={"limit": 9})
+        assert _ranked(found, config, "amber cobalt", groups).edges[0].fact == "Amber cobalt"
+
+
+def test_a_word_that_takes_too_long_to_count_is_taken_as_common(monkeypatch, caplog):
+    monkeypatch.setitem(HUGE_GROUPS, "large", Index((90_000, "Amber"), also="large"))
+    monkeypatch.setitem(HUGE_GROUPS, "little", Index((1, "Cobalt"), also="little"))
+    graph = RecordedGraph()
+    graph.driver.server.broken = "slow count"
+    edges = [_edge("Amber", "large"), _edge("Cobalt", "little")]
+    found = SearchResults(edges=edges, edge_reranker_scores=[1.0, 1.0])
+    config = keyword_edge_search_config(9)
+    ranked = _ranked(found, config, "amber cobalt", ("large", "little"), graph)
+    assert [edge.fact for edge in ranked.edges] == ["Cobalt", "Amber"]
+    assert "takes a word as common" in caplog.text
+
+
+def test_a_full_match_among_many_equal_texts_stays_ahead(monkeypatch):
+    group = [(30_000, "Pump"), (30_000, "Running"), (60_000, "Running pump")]
+    assert _best_first(monkeypatch, "run pump", "Running pump", "Run", *group)
+
+
+@pytest.mark.parametrize("full", ["Pump", "WORKS_AT Pump", "Pump\nhouse, pump"])
+def test_a_word_is_told_apart_where_many_other_texts_share_the_words(full, monkeypatch, caplog):
+    """More records than one question reads hold all words of the candidate, with and without."""
+    crowd = [(30_000, f"Running {full} yard"), (30_000, f"Broken {full} yard")]
+    group = [*crowd, (1, full)]
+    # The candidate holds "pump" but not "run"; "Run pump" of the little group holds both.
+    assert not _best_first(monkeypatch, "run pump", full, "Run pump", *group)
+    assert not caplog.records
+
+
+def test_a_word_that_cannot_be_settled_is_reported(monkeypatch, caplog):
+    full = "Pump a\\b"
+    crowd = [(30_000, "Running pump yard"), (30_000, "Broken pump yard"), (1, full)]
+    assert not _best_first(monkeypatch, "run pump", full, "Run pump", *crowd)
+    assert "could not tell whether results hold 1 words of the query" in caplog.text
 
 
 def test_results_of_a_kind_the_search_did_not_configure_are_kept():

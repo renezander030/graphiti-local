@@ -15,20 +15,32 @@ limited number of records, and when one fails the results are still returned.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import math
 import re
-from collections import Counter
-from collections.abc import Awaitable
+from collections import Counter, defaultdict
+from collections.abc import Awaitable, Coroutine
+from os.path import commonprefix
 from typing import Any, NamedTuple
 
 logger = logging.getLogger(__name__)
 
 # FalkorDB refuses queries beyond a short queue (25 by default), whatever the group count.
 MAX_QUERIES = 8
+# Counting passes over every holder of a word, so fewer of these compete for the server.
+MAX_COUNTS = 3
 # FalkorDB stops a query after one second by default. Reading every record that holds a query
 # word takes longer than that in a large group, so one lookup reads at most this many.
-MAX_READ = 50_000
+MAX_READ = 20_000
+# Where the reading stops short, FalkorDB is asked about single words of a candidate. Such a
+# question ends at its first record, or passes over every holder of one word, so few go into
+# one query. A question that names many words reads this many records.
+QUESTIONS = 4
+ANSWERS = 100
+NAMED_WORDS = 16
+# A candidate with more words than this is asked about as a whole, not word by word.
+MOST_WORDS = 64
 # How long one addition to a search may take before the search goes on without it.
 MAX_SECONDS = 5.0
 
@@ -38,8 +50,8 @@ class Kind(NamedTuple):
 
     config: str
     scores: str
+    label: str
     pattern: str
-    everything: str
     procedure: str
     texts: tuple[str, ...]
     embedding: str | None
@@ -49,8 +61,8 @@ KINDS = {
     "edges": Kind(
         "edge_config",
         "edge_reranker_scores",
+        "RELATES_TO",
         "()-[x:RELATES_TO]->()",
-        "()-[x]->()",
         "queryRelationships('RELATES_TO', word) YIELD relationship AS x",
         ("name", "fact", "group_id"),
         "fact_embedding",
@@ -58,8 +70,8 @@ KINDS = {
     "nodes": Kind(
         "node_config",
         "node_reranker_scores",
+        "Entity",
         "(x:Entity)",
-        "(x)",
         "queryNodes('Entity', word) YIELD node AS x",
         ("name", "summary", "group_id"),
         "name_embedding",
@@ -67,8 +79,8 @@ KINDS = {
     "episodes": Kind(
         "episode_config",
         "episode_reranker_scores",
+        "Episodic",
         "(x:Episodic)",
-        "(x)",
         "queryNodes('Episodic', word) YIELD node AS x",
         ("content", "source", "source_description", "group_id"),
         None,
@@ -76,8 +88,8 @@ KINDS = {
     "communities": Kind(
         "community_config",
         "community_reranker_scores",
+        "Community",
         "(x:Community)",
-        "(x)",
         "queryNodes('Community', word) YIELD node AS x",
         ("name", "group_id"),
         "name_embedding",
@@ -118,35 +130,201 @@ async def _rows(driver: Any, query: str, **params: Any) -> list[dict[str, Any]]:
     return records
 
 
-async def _all_rows(queries: list[tuple[Any, str, dict[str, Any]]]) -> list[list[dict[str, Any]]]:
-    """Each query's rows, a few queries at a time. The first failure stops the others."""
-    gate = asyncio.Semaphore(MAX_QUERIES)
+async def _together(
+    lookups: list[Coroutine[Any, Any, Any]], most: int = MAX_QUERIES
+) -> list[Any]:
+    """Each lookup's answer, a few at a time.
 
-    async def rows(driver: Any, query: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    The first failure cancels the others here. A query FalkorDB has already started runs on
+    there until it is done or reaches the server's time limit.
+    """
+    gate = asyncio.Semaphore(most)
+
+    async def run(lookup: Coroutine[Any, Any, Any]) -> Any:
         async with gate:
-            return await _rows(driver, query, **params)
+            return await lookup
 
     try:
         async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(rows(*query)) for query in queries]
+            tasks = [group.create_task(run(lookup)) for lookup in lookups]
     except ExceptionGroup as failed:
         raise failed.exceptions[0] from None
+    finally:
+        for lookup in lookups:
+            lookup.close()
     return [task.result() for task in tasks]
 
 
-def _root(word: str) -> str:
-    """A word without its common English endings: pump, pumps, pumping are one word."""
-    ending = r"(?:at(?:ions?|e[ds]?|ing|ors?)|ings?|ie[ds]|e[ds]|[esy])"
-    return re.sub(rf"^(.{{3,}}?){ending}$", r"\1", word.lower())
+async def _all_rows(queries: list[tuple[Any, str, dict[str, Any]]]) -> list[list[dict[str, Any]]]:
+    return await _together([_rows(driver, query, **params) for driver, query, params in queries])
 
 
-def _roots(kind: Kind, item: Any) -> set[str]:
-    """The words of an item's searched texts, split the way FalkorDB's index splits them."""
-    from graphiti_core.driver.falkordb.fulltext import sanitize_falkor_fulltext_query
+# How FalkorDB's index splits a text: it drops control characters, so a line break joins what
+# stands on its two sides, and ends a word at these signs unless a backslash comes before.
+CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
+WORD = re.compile(r"""(?:\\.|[^\\ \t,./(){}\[\]:;~!@#$%^&*\-=+|'`"<>?])+|\\""")
 
-    texts = (getattr(item, name, None) for name in kind.texts)
-    text = " ".join(str(getattr(value, "value", value)) for value in texts if value)
-    return {_root(word) for word in re.split(r"[\s.]+", sanitize_falkor_fulltext_query(text))}
+
+def _words(text: str) -> list[str]:
+    return list(dict.fromkeys(WORD.findall(CONTROL.sub("", text))))
+
+
+def _same(word: str, other: str) -> bool:
+    return word == other or (word.isascii() and word.lower() == other.lower())
+
+
+class Text(NamedTuple):
+    """One candidate's searched texts, and the words FalkorDB's index holds for them."""
+
+    fields: tuple[str, ...]
+    words: tuple[str, ...]
+    complete: bool
+
+    @classmethod
+    def of(cls, names: list[str], item: Any, complete: bool = True) -> Text:
+        values = (getattr(item, name, None) for name in names)
+        fields = tuple(str(getattr(value, "value", value) or "") for value in values)
+        found = dict.fromkeys(word for text in fields for word in _words(text))
+        # A word with a backslash cannot be named safely in a full-text query.
+        words = tuple(word for word in found if "\\" not in word)
+        return cls(fields, words, complete and len(words) == len(found))
+
+
+async def _searched_texts(kind: Kind, driver: Any) -> tuple[list[str], bool]:
+    """The texts of a record that this group's index covers, and whether we know them all."""
+    rows = await _rows(driver, "CALL db.indexes() YIELD label, types RETURN label, types")
+    covered = {
+        name
+        for row in rows
+        if row["label"] == kind.label
+        for name, types in dict(row["types"]).items()
+        if "FULLTEXT" in types
+    }
+    return [name for name in kind.texts if name in covered], covered <= set(kind.texts)
+
+
+async def _ask(
+    kind: Kind,
+    driver: Any,
+    names: list[str],
+    questions: list[tuple[str, tuple[str, ...]]],
+    each: int = 1,
+) -> list[tuple[int, int]]:
+    """For each full-text query: how many records it found, and how many have these texts."""
+    texts = ", ".join(f"coalesce(x.{name}, '')" for name in names)
+    query = (
+        "UNWIND $questions AS question CALL { WITH question WITH question, question[1] AS word "
+        f"CALL db.idx.fulltext.{kind.procedure} WITH question, x LIMIT {each} "
+        "RETURN count(x) AS found, "
+        f"sum(CASE WHEN [{texts}] = question[2] THEN 1 ELSE 0 END) AS same }} "
+        "RETURN question[0] AS number, found, same"
+    )
+    rows = [[number, text, list(fields)] for number, (text, fields) in enumerate(questions)]
+    parts = [rows[start : start + QUESTIONS] for start in range(0, len(rows), QUESTIONS)]
+    answers = await _all_rows([(driver, query, {"questions": part}) for part in parts])
+    found = {row["number"]: (row["found"], row["same"] or 0) for part in answers for row in part}
+    return [found.get(number, (0, 0)) for number in range(len(rows))]
+
+
+async def _holders(
+    kind: Kind, driver: Any, names: list[str], pairs: list[tuple[str, Text]]
+) -> dict[tuple[str, Text], bool | None]:
+    """Whether each text holds each word, as FalkorDB's own search would answer.
+
+    Used where reading all holders of a word would take too long. A text that has the word
+    itself is found by it. Whether another word of the text is a form of it, only FalkorDB
+    knows, and it is asked for a record that has the one without the other:
+
+    - There is none: every record with the text's word is found by the query word, and so is
+      this one.
+    - There is one for each word of the text: none of them is a form of the query word.
+
+    A long text, or one with a word that cannot be named, is asked about as a whole: records
+    with its words, with and without the query word. One with the very same texts settles it.
+
+    ``None``: not settled. More than ``ANSWERS`` records with other texts share the words of
+    such a text, both with and without the query word.
+    """
+    settled: dict[tuple[str, Text], bool | None] = {
+        (word, text): True if any(_same(word, own) for own in text.words) else None
+        for word, text in pairs
+    }
+    apart: dict[tuple[str, str], bool] = {}
+
+    async def separate(asked: list[tuple[str, str]]) -> None:
+        asked = [pair for pair in dict.fromkeys(asked) if pair not in apart]
+        questions = [(f"({own}) -({word})", ()) for own, word in asked]
+        answers = await _ask(kind, driver, names, questions)
+        apart.update((pair, found > 0) for pair, (found, _) in zip(asked, answers, strict=True))
+
+    def open_pairs(short: bool) -> list[tuple[str, Text]]:
+        return [
+            (word, text)
+            for word, text in pairs
+            if settled[word, text] is None
+            and text.words
+            and (len(text.words) <= MOST_WORDS or not short)
+        ]
+
+    def likeness(own: str, word: str) -> int:
+        return len(commonprefix([own.lower(), word.lower()]))
+
+    # The most similar word first: when it is a form of the query word, the rest is not asked.
+    short = open_pairs(short=True)
+    await separate(
+        [(max(text.words, key=lambda own: likeness(own, word)), word) for word, text in short]
+    )
+    for first in (True, False):
+        for word, text in open_pairs(short=True):
+            if any(apart.get((own, word)) is False for own in text.words):
+                settled[word, text] = True
+            elif not first and text.complete and _words(word) == [word]:
+                settled[word, text] = False
+        if first:
+            await separate([(own, word) for word, text in open_pairs(True) for own in text.words])
+
+    for sign, holds in (("", True), ("-", False)):
+        still = open_pairs(short=False)
+        questions = []
+        for word, text in still:
+            named = " ".join(sorted(text.words, key=len, reverse=True)[:NAMED_WORDS])
+            questions.append((f"({named}) {sign}({word})", text.fields))
+        answers = await _ask(kind, driver, names, questions, ANSWERS)
+        for pair, (_, same) in zip(still, answers, strict=True):
+            if same:
+                settled[pair] = holds
+    return settled
+
+
+async def _counts(kind: Kind, asked: list[tuple[Any, str]]) -> list[int | None]:
+    """How many records of a group hold a word, one query each. ``None``: it took too long."""
+    call = kind.procedure.replace("word", "$word", 1)
+    query = f"CALL db.idx.fulltext.{call} RETURN count(*) AS held"
+
+    async def count(driver: Any, word: str) -> int | None:
+        try:
+            return (await _rows(driver, query, word=word))[0]["held"]
+        except Exception as exc:
+            if "timed out" not in str(exc):
+                raise
+            logger.warning("ranking across groups takes a word as common: counting it %s", exc)
+            return None
+
+    return await _together([count(driver, word) for driver, word in asked], MAX_COUNTS)
+
+
+def _deciding(held: list[set[str]]) -> set[str]:
+    """The words whose weights decide an order.
+
+    Where one candidate holds all words of another, it comes first whatever they weigh.
+    """
+    distinct = [set(words) for words in {frozenset(words) for words in held}]
+    return {
+        word
+        for one, other in itertools.combinations(distinct, 2)
+        if one - other and other - one
+        for word in one ^ other
+    }
 
 
 async def _keyword_scores(
@@ -157,17 +335,18 @@ async def _keyword_scores(
     FalkorDB decides what matches, so word forms count as they do in the search itself. A
     word weighs more the rarer it is in all searched groups together (BM25's weight).
 
-    A word held by more records of a group than one lookup may read is common there. How many
-    hold it is then estimated from how far the reading got, and whether a candidate holds it
-    is read from the candidate's own text.
+    Where more records of a group hold a word than one lookup may read, the candidates the
+    reading did not reach are asked about singly, and FalkorDB counts the holders if the order
+    depends on their number. A word weighs the same in every group, so a candidate never falls
+    behind one that holds only part of its words.
     """
     most = max(MAX_READ // len(words), 1)
     matching = (
         "UNWIND $words AS word CALL { WITH word "
         f"CALL db.idx.fulltext.{kind.procedure} WITH x LIMIT {most} "
-        "RETURN count(x) AS found, max(id(x)) AS last, "
+        "RETURN count(x) AS found, "
         "collect(CASE WHEN x.uuid IN $uuids THEN x.uuid END) AS uuids } "
-        "RETURN word, found, last, uuids"
+        "RETURN word, found, uuids"
     )
     counting = f"MATCH {kind.pattern} RETURN count(x) AS total"
     count = len(candidates)
@@ -179,24 +358,47 @@ async def _keyword_scores(
         + [(driver, counting, {}) for driver, _ in candidates]
     )
     matches, totals = answers[:count], [rows[0]["total"] for rows in answers[count:]]
-    cut = [i for i in range(count) if any(row["found"] >= most for row in matches[i])]
-    sizing = f"MATCH {kind.everything} RETURN count(x) AS size"
-    sizes = dict(
-        zip(cut, await _all_rows([(candidates[i][0], sizing, {}) for i in cut]), strict=True)
-    )
+    cut = [
+        (i, row["word"]) for i in range(count) for row in matches[i] if row["found"] >= most
+    ]
 
-    found: Counter[str] = Counter()
     holders: set[tuple[str, str]] = set()
-    for i, (_, items) in enumerate(candidates):
-        roots = {item.uuid: _roots(kind, item) for item in items} if i in sizes else {}
+    unsettled = 0
+    for i, (driver, items) in enumerate(candidates):
+        open_words = [word for group, word in cut if group == i]
         for row in matches[i]:
-            word, held = row["word"], row["found"]
-            holders.update((word, uuid) for uuid in row["uuids"])
-            if held >= most:
-                estimate = held * sizes[i][0]["size"] // (row["last"] + 1)
-                held = min(max(held, estimate), totals[i])
-                holders.update((word, uuid) for uuid in roots if _root(word) in roots[uuid])
-            found[word] += held
+            holders.update((row["word"], uuid) for uuid in row["uuids"])
+        names, known = await _searched_texts(kind, driver) if open_words else ([], True)
+        texts = {item.uuid: Text.of(names, item, known) for item in items} if open_words else {}
+        asked = [
+            (word, uuid) for word in open_words for uuid in texts if (word, uuid) not in holders
+        ]
+        pairs = list(dict.fromkeys((word, texts[uuid]) for word, uuid in asked))
+        settled = await _holders(kind, driver, names, pairs) if pairs else {}
+        holders.update((word, uuid) for word, uuid in asked if settled[word, texts[uuid]])
+        unsettled += sum(answer is None for answer in settled.values())
+    if unsettled:
+        logger.warning(
+            "ranking across groups could not tell whether results hold %d words of the query, "
+            "and ranks them as if they did not",
+            unsettled,
+        )
+
+    held: dict[str, set[str]] = defaultdict(set)
+    for word, uuid in holders:
+        held[uuid].add(word)
+    # A word that does not decide is taken as held by all.
+    counted = {(i, word): totals[i] for i, word in cut}
+    deciding = _deciding(list(held.values()))
+    asked = [(i, word) for i, word in cut if word in deciding]
+    numbers = await _counts(kind, [(candidates[i][0], word) for i, word in asked])
+    counted.update(
+        (at, number) for at, number in zip(asked, numbers, strict=True) if number is not None
+    )
+    found: Counter[str] = Counter()
+    for i in range(count):
+        for row in matches[i]:
+            found[row["word"]] += counted.get((i, row["word"]), row["found"])
     total = sum(totals)
     scores: Counter[str] = Counter()
     for word, uuid in sorted(holders):
