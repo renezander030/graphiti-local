@@ -59,14 +59,23 @@ async def ranked_search(
     if settings.database.provider != "falkordb" or not groups or len(groups) < 2:
         return await search
 
-    from kg_mcp.group_ranking import rank_across_groups, uses_vectors
+    from kg_mcp.group_ranking import MAX_SECONDS, attempt, rank_across_groups, uses_vectors
 
-    async def embed() -> list[float] | None:
-        if not uses_vectors(config):
-            return None
-        return await graph.embedder.create(input_data=[query.replace("\n", " ")])
-
-    result, vector = await asyncio.gather(search, embed())
+    # Well inside the limit for the whole call, so a hanging addition cannot use it up.
+    seconds = min(MAX_SECONDS, settings.graph.query_timeout_seconds / 6)
+    embedding = None
+    if uses_vectors(config):
+        embedding = asyncio.ensure_future(
+            graph.embedder.create(input_data=[query.replace("\n", " ")])
+        )
+    try:
+        result = await search
+    except BaseException:
+        if embedding is not None:
+            embedding.cancel()
+            await asyncio.gather(embedding, return_exceptions=True)
+        raise
+    vector = await attempt("the query's embedding", embedding, seconds) if embedding else None
     return await rank_across_groups(
         result,
         group_scopes(graph, settings, groups),
@@ -74,6 +83,7 @@ async def ranked_search(
         config,
         vector,
         kwargs.get("center_node_uuid"),
+        seconds,
     )
 
 
