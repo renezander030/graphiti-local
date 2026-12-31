@@ -61,8 +61,9 @@ def _read(name: str = "pending.jsonl") -> list[dict]:
                 item = json.loads(line)
             except json.JSONDecodeError as exc:
                 raise RuntimeError(f"{path}:{line_number}: corrupt queue JSON") from exc
-            if isinstance(item, dict):
-                items.append(item)
+            if not isinstance(item, dict):
+                raise RuntimeError(f"{path}:{line_number}: corrupt queue JSON: expected an object")
+            items.append(item)
     return items
 
 

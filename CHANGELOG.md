@@ -2,6 +2,8 @@
 
 ## 0.14.0
 
+- Queue reads refuse non-object JSON rows before an approval or rejection can rewrite the file and lose them.
+
 - Review templates and approved snapshots refuse output paths that overwrite either input, including symbolic links and hard links.
 
 - Group-spanning graph reports keep records that share a UUID in different groups.
