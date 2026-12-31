@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.0
+
+- `kg episodes --limit` and MCP `get_episodes` return the requested number of most recent episodes across all selected groups.
+
 ## 0.13.0
 
 New installs work again, a graph survives a killed writer, and nine fixes cover model

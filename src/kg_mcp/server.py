@@ -370,11 +370,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
         try:
             graph, active, groups, timeout = runtime(group_ids)
             episodes = await bounded(
-                graph.retrieve_episodes(
-                    reference_time=datetime.now(UTC),
-                    last_n=max_episodes,
-                    group_ids=groups,
-                ),
+                queries.recent_episodes(graph, groups, max_episodes),
                 timeout,
                 "get_episodes",
             )

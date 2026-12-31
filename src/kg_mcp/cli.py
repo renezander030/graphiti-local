@@ -282,11 +282,7 @@ async def _graph_command_on(args: argparse.Namespace, settings: Any) -> dict[str
             }
         if args.command == "episodes":
             episodes = await bounded(
-                graph.retrieve_episodes(
-                    reference_time=datetime.now(UTC),
-                    last_n=args.limit,
-                    group_ids=groups,
-                ),
+                queries.recent_episodes(graph, groups, args.limit),
                 timeout,
                 "episodes",
             )

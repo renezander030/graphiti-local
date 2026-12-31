@@ -210,6 +210,26 @@ async def search_nodes(
     )
 
 
+async def recent_episodes(graph: Any, groups: list[str] | None, limit: int) -> list[Any]:
+    """The latest episodes across groups, returned in chronological order."""
+    from datetime import UTC, datetime
+
+    if limit < 1:
+        raise ValueError("episode limit must be a positive integer")
+    episodes = await graph.retrieve_episodes(
+        reference_time=datetime.now(UTC), last_n=limit, group_ids=groups
+    )
+    unique = {(episode.group_id, episode.uuid): episode for episode in episodes}
+
+    def order(episode: Any) -> tuple[Any, str, str]:
+        time = episode.valid_at
+        if time.tzinfo is None:
+            time = time.replace(tzinfo=UTC)
+        return time, episode.group_id, episode.uuid
+
+    return sorted(unique.values(), key=order)[-limit:]
+
+
 async def find_edge(
     drivers: list[Any], uuid: str, timeout: float, label: str
 ) -> tuple[Any, Any] | tuple[None, None]:
