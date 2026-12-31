@@ -486,3 +486,24 @@ still allowed for a new graph.
 ## License
 
 Apache-2.0.
+
+
+## Input and report safeguards
+
+`kg episodes --limit N` and MCP `get_episodes(max_episodes=N)` select N episodes
+across all requested groups, with chronological output and stable ordering for ties.
+Group-spanning reports preserve equal UUIDs from distinct groups. Fact duplicate
+clusters require equal groups and endpoint UUIDs; entity and fact names retain Unicode
+letters, digits and vowel marks, with canonical normalization before comparison.
+Two-character names have non-empty similarity-index entries.
+
+Import `valid_at` values must be ISO dates or timestamps, or null. Validation runs
+before a dry run and before graph access. Omitted values still use the import time;
+JSONL `--skip-invalid` skips records with invalid dates just as it skips other malformed
+records. Valid inputs retain their existing resume keys.
+
+Snapshots require non-empty text UUIDs and text or null group IDs. Legacy omitted
+groups and embedded empty groups remain supported. Review output paths must differ
+from all inputs, including symlink and hard-link aliases. A queue row that is not a
+JSON object stops queue reads and decision rewrites with its line number; preserve
+the file and repair that row before retrying.

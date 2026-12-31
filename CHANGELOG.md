@@ -20,6 +20,18 @@
 
 - `kg episodes --limit` and MCP `get_episodes` return the requested number of most recent episodes across all selected groups.
 
+### FalkorDB search ranking
+
+A search over several FalkorDB groups now gives the best match first regardless of the order in which the groups are named. Candidates from all groups are ranked together instead of comparing positions calculated separately inside each group.
+
+On synthetic data, the backend check returned the best match first in 52 of 52 searches on FalkorDB 6.4.1, compared with 26 of 52 in the recorded 0.12.0 baseline. Neo4j 5.26.35 stayed at 52 of 52. The test endpoints used local model stubs; these numbers do not establish behavior with real models or real embeddings.
+
+A vector search over several groups makes one additional embedding request. When an extra lookup or embedding request fails or takes too long, the search logs a warning and returns its results; the best match may then appear below first place. A query with many words over a very large group can still hit FalkorDB's original query timeout.
+
+Not tested: real models, real embeddings, the MCP server's own search tools, other rerankers, other FalkorDB versions, vector searches in very large groups, and simultaneous searches over a large group. The eight-query limit applies separately to each search, so parallel requests can together exceed the database queue; behavior under that saturation remains unmeasured.
+
+This correction follows 0.13.0. The new-record import repair already included in 0.13.0 is not part of this change.
+
 ## 0.13.0
 
 New installs work again, a graph survives a killed writer, and nine fixes cover model
