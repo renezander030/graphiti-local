@@ -54,6 +54,12 @@ def read_records(path: Path, *, skip_invalid: bool = False) -> list[dict[str, An
             if skip_invalid:
                 continue
             raise SystemExit(f"{path}:{line_number}: missing {missing[0]}")
+        try:
+            _reference_time(record.get("valid_at"))
+        except ValueError as exc:
+            if skip_invalid:
+                continue
+            raise SystemExit(f"{path}:{line_number}: {exc}") from exc
         records.append(record)
     return records
 
@@ -217,6 +223,7 @@ def read_input(
     prepared: list[dict[str, Any]] = []
     for record in raw_records:
         item = dict(record)
+        _reference_time(item.get("valid_at"))
         if domain and not item.get("domain"):
             item["domain"] = domain
         prepared.extend(_chunk_record(item, max_chars))
@@ -231,9 +238,14 @@ def _domain(record: dict[str, Any], settings: Settings) -> str:
 
 
 def _reference_time(value: str | None) -> datetime:
-    if not value:
+    if value is None:
         return datetime.now(UTC)
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("valid_at must be an ISO date or datetime string, or null")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("valid_at must be an ISO date or datetime string, or null") from exc
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
@@ -440,6 +452,7 @@ async def ingest_records(
 ) -> dict[str, Any]:
     settings = settings or load_config()
     for record in records:
+        _reference_time(record.get("valid_at"))
         domain = _domain(record, settings)
         allowed_groups(domain, settings)
 

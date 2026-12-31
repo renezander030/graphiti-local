@@ -2,6 +2,8 @@
 
 ## 0.14.0
 
+- Imports validate `valid_at` as an ISO date, timestamp or null before planning or opening a graph.
+
 - Snapshot reads require non-empty text UUIDs and text group names before review or restore; legacy missing groups remain supported.
 
 - Queue reads refuse non-object JSON rows before an approval or rejection can rewrite the file and lose them.
