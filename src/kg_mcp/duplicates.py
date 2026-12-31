@@ -8,14 +8,16 @@ the proposal queue like any other fact.
 
 from __future__ import annotations
 
-import re
+import unicodedata
 from typing import Any
 
-_NOISE = re.compile(r"[^0-9a-z]+")
-
-
 def normalized_name(name: str) -> str:
-    return " ".join(_NOISE.sub(" ", (name or "").casefold()).split())
+    folded = unicodedata.normalize("NFC", (name or "").casefold())
+    words = "".join(
+        char if char.isalnum() or unicodedata.category(char).startswith("M") else " "
+        for char in folded
+    )
+    return " ".join(words.split())
 
 
 def _member(node: Any) -> dict[str, Any]:

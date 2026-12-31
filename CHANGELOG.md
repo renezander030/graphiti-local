@@ -2,6 +2,8 @@
 
 ## 0.14.0
 
+- Duplicate reports retain Unicode letters, digits and vowel marks, and treat composed and decomposed spellings alike.
+
 - Imports validate `valid_at` as an ISO date, timestamp or null before planning or opening a graph.
 
 - Snapshot reads require non-empty text UUIDs and text group names before review or restore; legacy missing groups remain supported.
