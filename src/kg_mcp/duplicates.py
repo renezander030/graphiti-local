@@ -11,6 +11,7 @@ from __future__ import annotations
 import unicodedata
 from typing import Any
 
+
 def normalized_name(name: str) -> str:
     folded = unicodedata.normalize("NFC", (name or "").casefold())
     words = "".join(
@@ -65,11 +66,13 @@ def cluster_facts(edges: list[Any]) -> list[dict[str, Any]]:
     """Current facts that say the same thing about the same two entities."""
     from kg_mcp.retrieval import current_edge
 
-    buckets: dict[tuple[str, str, str], list[Any]] = {}
+    buckets: dict[tuple[str, str, str, str], list[Any]] = {}
     for edge in edges:
         key = normalized_name(edge.fact)
         if key and current_edge(edge):
-            buckets.setdefault((edge.source_node_uuid, edge.target_node_uuid, key), []).append(edge)
+            buckets.setdefault(
+                (edge.group_id, edge.source_node_uuid, edge.target_node_uuid, key), []
+            ).append(edge)
     clusters = [
         {
             "fact": members[0].fact,

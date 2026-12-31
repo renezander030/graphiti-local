@@ -2,6 +2,8 @@
 
 ## 0.14.0
 
+- Fact duplicate clusters compare copies within one group, so independent graphs sharing endpoint UUIDs remain separate.
+
 - Duplicate reports retain Unicode letters, digits and vowel marks, and treat composed and decomposed spellings alike.
 
 - Imports validate `valid_at` as an ISO date, timestamp or null before planning or opening a graph.
