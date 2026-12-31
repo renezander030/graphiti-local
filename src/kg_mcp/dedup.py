@@ -74,6 +74,14 @@ def _resolve_with_similarity(
         state.unresolved_indices.append(idx)
 
 
+def _shingles(normalized_name: str) -> set[str]:
+    """Keep a whole short name when there are fewer than three characters."""
+    cleaned = normalized_name.replace(" ", "")
+    if len(cleaned) < 3:
+        return {cleaned} if cleaned else set()
+    return {cleaned[index : index + 3] for index in range(len(cleaned) - 2)}
+
+
 def install_deterministic_tie_break() -> None:
     """Install the process-wide resolver once, including the imported call-site alias."""
     global _INSTALLED
@@ -81,6 +89,8 @@ def install_deterministic_tie_break() -> None:
         return
     from graphiti_core.utils.maintenance import dedup_helpers, node_operations
 
+    dedup_helpers._shingles = _shingles
+    dedup_helpers._cached_shingles.cache_clear()
     dedup_helpers._resolve_with_similarity = _resolve_with_similarity
     node_operations._resolve_with_similarity = _resolve_with_similarity
     _INSTALLED = True
