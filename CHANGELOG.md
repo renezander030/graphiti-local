@@ -2,6 +2,8 @@
 
 ## 0.14.0
 
+- Group-spanning graph reports keep records that share a UUID in different groups.
+
 - Two-character entity names keep their own similarity-index entries instead of becoming empty matches.
 
 - `kg episodes --limit` and MCP `get_episodes` return the requested number of most recent episodes across all selected groups.

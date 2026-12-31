@@ -45,7 +45,8 @@ async def collect(graph: Any, settings: Any, groups: list[str], fetch: Any) -> l
         for record in records:
             identity = (
                 (record.get("kind"), record.get("group_id"), record["uuid"])
-                if isinstance(record, dict) else record.uuid
+                if isinstance(record, dict) else
+                (type(record).__name__, getattr(record, "group_id", None), record.uuid)
             )
             found.setdefault(identity, record)
     return list(found.values())
