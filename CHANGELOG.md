@@ -2,6 +2,8 @@
 
 ## 0.14.0
 
+- Review templates and approved snapshots refuse output paths that overwrite either input, including symbolic links and hard links.
+
 - Group-spanning graph reports keep records that share a UUID in different groups.
 
 - Two-character entity names keep their own similarity-index entries instead of becoming empty matches.

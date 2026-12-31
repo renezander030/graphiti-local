@@ -47,10 +47,20 @@ def _review_edges(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return edges
 
 
+def _separate_output(destination: Path, *inputs: Path) -> None:
+    """Refuse output aliases before an atomic replacement can overwrite an input."""
+    for source in inputs:
+        if destination.resolve() == source.resolve() or (
+            destination.exists() and source.exists() and destination.samefile(source)
+        ):
+            raise ValueError("review output must be a different file from every input")
+
+
 def create_decision_template(snapshot: Path, output: Path | None = None) -> dict[str, Any]:
     """Write one explicit decision row for every extracted fact edge."""
     header, records = read_snapshot(snapshot)
     destination = output or default_decisions_path(snapshot)
+    _separate_output(destination, snapshot)
     edges = _review_edges(records)
     review_header = {
         "kind": "review",
@@ -111,6 +121,8 @@ def apply_review_decisions(
     output: Path | None = None,
 ) -> dict[str, Any]:
     """Create a checksum-valid promotion snapshot containing accepted fact edges only."""
+    destination = output or default_approved_path(snapshot)
+    _separate_output(destination, snapshot, decisions)
     snapshot_header, records = read_snapshot(snapshot)
     edges = _review_edges(records)
     review_header, rows = _read_decisions(decisions)
@@ -166,7 +178,6 @@ def apply_review_decisions(
             "refused": len(refused),
         },
     )
-    destination = output or default_approved_path(snapshot)
     digest = write_snapshot(destination, promotion_header, selected)
     return {
         "output": str(destination),
