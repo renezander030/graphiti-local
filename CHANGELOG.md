@@ -2,6 +2,8 @@
 
 ## 0.14.0
 
+- Snapshot reads require non-empty text UUIDs and text group names before review or restore; legacy missing groups remain supported.
+
 - Queue reads refuse non-object JSON rows before an approval or rejection can rewrite the file and lose them.
 
 - Review templates and approved snapshots refuse output paths that overwrite either input, including symbolic links and hard links.
