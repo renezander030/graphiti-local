@@ -494,7 +494,14 @@ async def _ranked_kind(
     place: dict[str, int] = {}
     seen: Counter[str] = Counter()
     for item, score in zip(items, upstream, strict=True):
-        unique.setdefault(item.uuid, item)
+        previous = unique.get(item.uuid)
+        if previous is None:
+            unique[item.uuid] = item
+        elif kind == KINDS["edges"]:
+            from kg_mcp.retrieval import current_edge
+
+            if not current_edge(previous) and current_edge(item):
+                unique[item.uuid] = item
         given[item.uuid] = max(given.get(item.uuid, score), score)
         place[item.uuid] = min(place.get(item.uuid, len(items)), seen[item.group_id])
         seen[item.group_id] += 1

@@ -97,15 +97,16 @@ async def check_retrieval(query: str) -> list[dict[str, Any]]:
             edges = await collect(graph, settings, settings.graph.groups, fetch)
             invalidated = [edge for edge in edges if not current_edge(edge)]
             if not invalidated:
-                results.append(
-                    _check("invalidation", WARN, "no superseded facts present to check")
-                )
+                results.append(_check("invalidation", WARN, "no superseded facts present to check"))
             else:
                 sample = invalidated[0]
                 current, _ = await bounded(
                     search_facts(graph, settings, sample.fact, groups, 10), timeout, "search"
                 )
-                leaked = any(item.uuid == sample.uuid for item, _ in current)
+                leaked = any(
+                    (item.group_id, item.uuid) == (sample.group_id, sample.uuid)
+                    for item, _ in current
+                )
                 results.append(
                     _check(
                         "invalidation",
