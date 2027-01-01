@@ -596,26 +596,43 @@ async def retire_edges(
 
     now = datetime.now(UTC)
     settings = settings_for_group(load_config(), domain)
+    allowed_groups(domain, settings)
     # Retiring adds no vector, so the embedder record neither gates nor changes.
-    async with writing(settings, track_fingerprint=False) as session:
-        found: dict[str, tuple[Any, Any]] = {}
-        for driver, ids in group_scopes(session.graph, settings, [domain]):
-            for edge in await EntityEdge.get_by_uuids(driver, list(edges)):
-                if (edge.group_id or "") in ids:
-                    found.setdefault(edge.uuid, (edge, driver))
-        missing = [uuid_ for uuid_ in edges if uuid_ not in found]
-        if missing:
-            return {"retired": [], "already_invalid": [], "missing": missing}
-        retired, already_invalid = [], []
-        for edge, driver in found.values():
-            if edge.invalid_at is not None:
-                already_invalid.append(edge.uuid)
-                continue
-            await edge.load_fact_embedding(driver)
-            edge.invalid_at, edge.expired_at = ended or now, now
-            await edge.save(driver)
-            retired.append(edge.uuid)
-        session.wrote = bool(retired)
+    retired, already_invalid = [], []
+    saving = None
+    try:
+        async with writing(settings, track_fingerprint=False) as session:
+            found: dict[str, tuple[Any, Any]] = {}
+            for driver, ids in group_scopes(session.graph, settings, [domain]):
+                for edge in await EntityEdge.get_by_uuids(driver, list(edges)):
+                    if (edge.group_id or "") in ids:
+                        found.setdefault(edge.uuid, (edge, driver))
+            missing = [uuid_ for uuid_ in edges if uuid_ not in found]
+            if missing:
+                return {"retired": [], "already_invalid": [], "missing": missing}
+            already_invalid = [
+                edge.uuid for edge, _ in found.values() if edge.invalid_at is not None
+            ]
+            for edge, driver in found.values():
+                if edge.invalid_at is not None:
+                    continue
+                await edge.load_fact_embedding(driver)
+                edge.invalid_at, edge.expired_at = ended or now, now
+                saving = edge.uuid
+                await edge.save(driver)
+                retired.append(edge.uuid)
+                saving = None
+            session.wrote = bool(retired)
+    except ValueError as exc:
+        if retired or already_invalid or saving is not None:
+            detail = (
+                f"{exc}; retirement incomplete: confirmed retired={retired}, "
+                f"already invalid={already_invalid}"
+            )
+            if saving is not None:
+                detail += f"; write outcome unknown for {saving}"
+            raise ValueError(detail) from exc
+        raise
     return {"retired": retired, "already_invalid": already_invalid, "missing": []}
 
 

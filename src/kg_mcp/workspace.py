@@ -552,15 +552,17 @@ async def _land(record: dict) -> tuple[str | None, str | None]:
 
 
 async def _drain_retire(item: dict) -> tuple[bool, list[dict]]:
-    """Retire all of what the reviewer approved or nothing, leaving the item approved.
-    Returns whether the item was archived, and its failures."""
-    from kg_mcp.ingest import retire_edges
+    """Archive completed retirements; retain individual failures for review or retry."""
+    from kg_mcp.ingest import _reference_time, retire_edges
 
-    outcome = await retire_edges(
-        item["domain"],
-        item["edges"],
-        ended=datetime.fromisoformat(item["valid_at"]) if item.get("valid_at") else None,
-    )
+    try:
+        outcome = await retire_edges(
+            item["domain"],
+            item["edges"],
+            ended=_reference_time(item["valid_at"]) if item.get("valid_at") is not None else None,
+        )
+    except ValueError as exc:
+        return False, [{"id": item["id"], "domain": item["domain"], "error": str(exc)}]
     if outcome["missing"]:
         return False, [
             {
