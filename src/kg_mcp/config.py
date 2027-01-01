@@ -293,6 +293,7 @@ class DatabaseConfig(BaseModel):
 
 class Settings(BaseModel):
     _source_paths: list[Path] = PrivateAttr(default_factory=list)
+    _database_paths: list[Path] = PrivateAttr(default_factory=list)
 
     server: ServerConfig = Field(default_factory=ServerConfig)
     graph: GraphConfig = Field(default_factory=GraphConfig)
@@ -347,6 +348,7 @@ def load_config(explicit: str | Path | None = None) -> Settings:
     sources = [path]
     settings = Settings.model_validate(_expand(raw, path.parent, source_paths=sources))
     settings._source_paths = sources
+    settings._database_paths = database_paths(settings)
     return settings
 
 
@@ -366,6 +368,16 @@ def per_group_ladybug(settings: Settings) -> bool:
     """Whether each group lives in its own Ladybug file."""
     database = settings.database
     return database.provider == "ladybug" and database.ladybug.layout == "per-group"
+
+
+def database_paths(settings: Settings) -> list[Path]:
+    """All configured embedded files, before a reader selects one group."""
+    if settings.database.provider != "ladybug":
+        return []
+    return [
+        Path(settings.database.ladybug.path_for(group)).expanduser()
+        for group in settings.graph.groups
+    ]
 
 
 def existing_group_files(settings: Settings) -> list[str]:
@@ -389,7 +401,9 @@ def settings_for_group(settings: Settings, group: str) -> Settings:
     )
     database = settings.database.model_copy(update={"ladybug": ladybug})
     graph = settings.graph.model_copy(update={"groups": [group]})
-    return settings.model_copy(update={"database": database, "graph": graph})
+    scoped = settings.model_copy(update={"database": database, "graph": graph})
+    scoped._database_paths = settings._database_paths or database_paths(settings)
+    return scoped
 
 
 def single_group(groups: list[str], settings: Settings) -> str:

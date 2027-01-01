@@ -22,6 +22,7 @@ SUPPORTED_FORMATS = (1, FORMAT_VERSION)
 
 
 def read_snapshot(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    path = path.expanduser()
     header: dict[str, Any] | None = None
     records: list[dict[str, Any]] = []
     identities: set[tuple[Any, Any, Any]] = set()

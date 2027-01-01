@@ -133,6 +133,24 @@ def _chunk_record(record: dict[str, Any], max_chars: int) -> list[dict[str, Any]
     return result
 
 
+def input_files(path: Path) -> list[Path]:
+    """The files import reads, using the same discovery rules as output protection."""
+    source = path.expanduser()
+    if not source.exists():
+        raise FileNotFoundError(source)
+    if not source.is_dir():
+        return [source]
+    root = source.resolve()
+    return [
+        candidate
+        for candidate in sorted(source.rglob("*"))
+        if candidate.is_file()
+        and candidate.resolve().is_relative_to(root)
+        and not any(part.startswith(".") for part in candidate.relative_to(source).parts)
+        and candidate.suffix.lower() in TEXT_SUFFIXES | {".json", ".jsonl"}
+    ]
+
+
 def read_input(
     path: Path,
     *,
@@ -151,17 +169,9 @@ def read_input(
         raise FileNotFoundError(source)
 
     if source.is_dir():
-        root = source.resolve()
         records: list[dict[str, Any]] = []
-        for candidate in sorted(item for item in source.rglob("*") if item.is_file()):
-            resolved = candidate.resolve()
+        for candidate in input_files(source):
             relative = candidate.relative_to(source)
-            hidden = any(part.startswith(".") for part in relative.parts)
-            if not resolved.is_relative_to(root) or hidden:
-                continue
-            suffix = candidate.suffix.lower()
-            if suffix not in TEXT_SUFFIXES | {".json", ".jsonl"}:
-                continue
             discovered = read_input(
                 candidate,
                 input_format="auto",
@@ -794,6 +804,9 @@ def main() -> None:
         ),
     )
     args = parser.parse_args()
+    for name in ("input", "review_output", "review_decisions", "approved_output"):
+        if (path := getattr(args, name)) is not None:
+            setattr(args, name, path.expanduser())
     as_json = not args.human
     if (args.review_decisions or args.approved_output) and not args.restore:
         fail(
@@ -817,9 +830,7 @@ def main() -> None:
             from kg_mcp.config import config_path
             from kg_mcp.review import _separate_output, default_decisions_path
 
-            sources = [args.input, config_path()]
-            if args.input.is_dir():
-                sources.extend(path for path in args.input.rglob("*") if path.is_file())
+            sources = [*input_files(args.input), config_path()]
             destination = args.review_output.expanduser().resolve()
             decisions = default_decisions_path(destination)
             _separate_output(destination, *sources)
@@ -921,7 +932,7 @@ def _restore_main(args: argparse.Namespace, *, as_json: bool) -> None:
             )
 
             destination = args.approved_output or default_approved_path(args.input)
-            _separate_output(destination, *source_files(load_config()))
+            _separate_output(destination, *source_files(load_config()), kind="restore promotion")
             review_receipt = apply_review_decisions(
                 args.input,
                 args.review_decisions,
