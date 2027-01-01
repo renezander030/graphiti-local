@@ -14,11 +14,22 @@ from typing import Any
 
 def normalized_name(name: str) -> str:
     folded = unicodedata.normalize("NFC", (name or "").casefold())
-    words = "".join(
-        char if char.isalnum() or unicodedata.category(char).startswith("M") else " "
-        for char in folded
-    )
-    return " ".join(words.split())
+    words = []
+    attached = False
+    for char in folded:
+        code = ord(char)
+        # Presentation selectors and the enclosing keycap decorate emoji, not names.
+        if 0xFE00 <= code <= 0xFE0F or 0xE0100 <= code <= 0xE01EF or char == "\u20e3":
+            continue
+        if char.isalnum():
+            words.append(char)
+            attached = True
+        elif unicodedata.category(char).startswith("M") and attached:
+            words.append(char)
+        else:
+            words.append(" ")
+            attached = False
+    return " ".join("".join(words).split())
 
 
 def _member(node: Any) -> dict[str, Any]:
