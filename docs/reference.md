@@ -115,7 +115,9 @@ a drain claims it; a drain claims each item under the workspace lock just before
 first write, and an item with a landed fact can no longer be rejected (retire it).
 An item that fails to land with no fact landed goes back to the reviewer: it stays
 approved, the next drain retries it, and it can be rejected. A drain that stopped
-mid-run leaves its claims behind; the next drain releases them before it starts.
+mid-run leaves its claims behind; the next drain releases claims with no confirmed
+or uncertain writes before it starts. A partial retirement keeps its claim and
+confirmed progress so it can be retried but cannot be rejected after ending a fact.
 
 ## Built for unattended use
 
@@ -339,7 +341,9 @@ The first command creates a disposable embedded graph, runs extraction there, ex
 the exact resolved records, and removes the temporary database. It never opens the
 configured production backend. One review snapshot accepts one domain so its promotion
 target remains explicit. The decision file names the source snapshot digest and one
-typed decision per fact. Promotion refuses missing, `review`, or `contested` rows,
+typed decision per fact. Staging and template creation require fresh output filenames;
+existing snapshots and decisions are preserved so staging again cannot reset a review.
+Promotion refuses missing, `review`, or `contested` rows,
 drops refused fact edges, updates episode provenance lists, and writes a new canonical
 snapshot carrying source and decision digests. The printed `promote` command restores
 that sealed result without running extraction again.
@@ -514,4 +518,4 @@ protect configuration, secret files and every configured group's embedded databa
 object also stops `kg ask`, `kg pending` and `kg propose`, as well as decision rewrites, with
 the file and line named; preserve the file and repair that row before retrying.
 
-Approved proposals with an invalid date or a removed group, including retirements, fail individually during drain and release their claims; following valid proposals can still land. A retirement that encounters an invalid value while writing reports confirmed retired facts, facts already invalid and any write whose result is uncertain; it remains in the queue.
+Approved proposals with an invalid date or a removed group, including retirements, fail individually during drain and release their claims if they have no confirmed or uncertain writes; following valid proposals can still land. A retirement that encounters an invalid value while writing reports confirmed retired facts, facts already invalid and any write whose result is uncertain; it remains in the queue with its claim when a write has occurred or is uncertain. Its final archive retains facts retired by earlier attempts instead of classifying them as already invalid.

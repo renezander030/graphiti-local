@@ -434,8 +434,10 @@ def create_server(settings: Settings | None = None) -> FastMCP:
                 timeout,
                 "get_episode_entities",
             )
-            nodes = list({node.uuid: node for result in traces for node in result[0]}.values())
-            edges = list({edge.uuid: edge for result in traces for edge in result[1]}.values())
+            nodes = list({(node.group_id, node.uuid): node
+                          for result in traces for node in result[0]}.values())
+            edges = list({(edge.group_id, edge.uuid): edge
+                          for result in traces for edge in result[1]}.values())
             return {
                 "message": f"Retrieved provenance for {len(episode_uuids)} episode(s)",
                 "nodes": [_node(node) for node in nodes],

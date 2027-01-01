@@ -16,6 +16,7 @@ import shlex
 import signal
 import tempfile
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -590,13 +591,27 @@ async def ingest_records(
     }
 
 
+class RetirementError(ValueError):
+    """An incomplete retirement, with confirmed and uncertain backend writes."""
+
+    def __init__(self, message: str, retired: list[str], already_invalid: list[str],
+                 uncertain: list[str]) -> None:
+        super().__init__(message)
+        self.retired = retired
+        self.already_invalid = already_invalid
+        self.uncertain = uncertain
+
+
 async def retire_edges(
-    domain: str, edges: list[str], *, ended: datetime | None = None
+    domain: str, edges: list[str], *, ended: datetime | None = None,
+    on_progress: Callable[[list[str], list[str], list[str]], None] | None = None,
 ) -> dict[str, list[str]]:
     """Mark the named fact edges of a group invalid as of ``ended`` (default: now).
 
     All or nothing: if one edge is not found in the group, nothing is written and the
     missing uuids are returned. Edges that are already invalid are left as they are.
+    ``on_progress`` persists confirmed and uncertain writes around each save, so a
+    stopped workspace drain can resume without giving a partial retirement back.
     """
     from graphiti_core.edges import EntityEdge
 
@@ -629,9 +644,13 @@ async def retire_edges(
                 await edge.load_fact_embedding(driver)
                 edge.invalid_at, edge.expired_at = ended or now, now
                 saving = edge.uuid
+                if on_progress is not None:
+                    on_progress(retired, already_invalid, [saving])
                 await edge.save(driver)
                 retired.append(edge.uuid)
                 saving = None
+                if on_progress is not None:
+                    on_progress(retired, already_invalid, [])
             session.wrote = bool(retired)
     except ValueError as exc:
         if retired or already_invalid or saving is not None:
@@ -641,7 +660,9 @@ async def retire_edges(
             )
             if saving is not None:
                 detail += f"; write outcome unknown for {saving}"
-            raise ValueError(detail) from exc
+            raise RetirementError(
+                detail, retired, already_invalid, [saving] if saving is not None else []
+            ) from exc
         raise
     return {"retired": retired, "already_invalid": already_invalid, "missing": []}
 
@@ -670,6 +691,9 @@ async def stage_extraction(
     sources = source_files(settings)
     _separate_output(destination, *sources)
     _separate_output(default_decisions_path(destination), destination, *sources)
+    for path in (destination, default_decisions_path(destination)):
+        if path.exists() or path.is_symlink():
+            raise ValueError(f"review output already exists: {path}; choose a new output file")
 
     from kg_mcp.ladybug import setup_database
     from kg_mcp.runtime import build_graphiti
@@ -804,10 +828,11 @@ def main() -> None:
         ),
     )
     args = parser.parse_args()
-    for name in ("input", "review_output", "review_decisions", "approved_output"):
-        if (path := getattr(args, name)) is not None:
-            setattr(args, name, path.expanduser())
     as_json = not args.human
+    with refusals(as_json=as_json):
+        for name in ("input", "review_output", "review_decisions", "approved_output"):
+            if (path := getattr(args, name)) is not None:
+                setattr(args, name, path.expanduser())
     if (args.review_decisions or args.approved_output) and not args.restore:
         fail(
             "--review-decisions and --approved-output require --restore",
