@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 _ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(:([^}]*))?\}")
 # ``${file:/run/secrets/name}`` reads a secret from a file (Docker/systemd credentials).
@@ -35,7 +35,7 @@ def _read_secret_file(raw: str, base: Path | None) -> str:
     return text
 
 
-def _expand(value: Any, base: Path | None = None) -> Any:
+def _expand(value: Any, base: Path | None = None, *, source_paths: list[Path] | None = None) -> Any:
     if isinstance(value, str):
 
         def replace(match: re.Match[str]) -> str:
@@ -44,14 +44,17 @@ def _expand(value: Any, base: Path | None = None) -> Any:
             return os.environ.get(match.group(1), match.group(3) or "")
 
         def replace_file(match: re.Match[str]) -> str:
+            if source_paths is not None:
+                path = Path(match.group(1).strip()).expanduser()
+                source_paths.append(base / path if base and not path.is_absolute() else path)
             return _read_secret_file(match.group(1), base)
 
         # The secret text is inserted last, so it is never expanded again.
         return _FILE_PATTERN.sub(replace_file, _ENV_PATTERN.sub(replace, value))
     if isinstance(value, dict):
-        return {key: _expand(item, base) for key, item in value.items()}
+        return {key: _expand(item, base, source_paths=source_paths) for key, item in value.items()}
     if isinstance(value, list):
-        return [_expand(item, base) for item in value]
+        return [_expand(item, base, source_paths=source_paths) for item in value]
     return value
 
 
@@ -289,6 +292,8 @@ class DatabaseConfig(BaseModel):
 
 
 class Settings(BaseModel):
+    _source_paths: list[Path] = PrivateAttr(default_factory=list)
+
     server: ServerConfig = Field(default_factory=ServerConfig)
     graph: GraphConfig = Field(default_factory=GraphConfig)
     workspace: WorkspaceConfig = Field(default_factory=WorkspaceConfig)
@@ -339,7 +344,10 @@ def load_config(explicit: str | Path | None = None) -> Settings:
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if not isinstance(raw, dict):
         raise ValueError(f"configuration root must be a mapping: {path}")
-    return Settings.model_validate(_expand(raw, path.parent))
+    sources = [path]
+    settings = Settings.model_validate(_expand(raw, path.parent, source_paths=sources))
+    settings._source_paths = sources
+    return settings
 
 
 def allowed_groups(requested: str | list[str] | None, settings: Settings) -> list[str] | None:

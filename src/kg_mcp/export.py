@@ -117,6 +117,19 @@ def json_rows(path: Path) -> Iterator[tuple[int, str, dict[str, Any]]]:
         yield line_number, line, item
 
 
+def source_files(settings: Any) -> list[Path]:
+    """Local inputs that a snapshot must preserve."""
+    from kg_mcp.config import config_path
+
+    sources = list(settings._source_paths) or [config_path()]
+    if settings.database.provider == "ladybug":
+        sources.extend(
+            Path(settings.database.ladybug.path_for(group)).expanduser()
+            for group in settings.graph.groups
+        )
+    return sources
+
+
 async def export_graph(
     graph: Any,
     settings: Any,
@@ -128,7 +141,9 @@ async def export_graph(
     destination = Path(output).expanduser() if output else default_output()
 
     from kg_mcp.queries import collect
+    from kg_mcp.review import _separate_output
 
+    _separate_output(destination, *source_files(settings))
     records = await collect(graph, settings, groups, _collect)
 
     header = {

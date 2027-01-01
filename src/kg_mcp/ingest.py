@@ -221,9 +221,12 @@ def read_input(
         )
 
     prepared: list[dict[str, Any]] = []
-    for record in raw_records:
+    for record_number, record in enumerate(raw_records, 1):
         item = dict(record)
-        _reference_time(item.get("valid_at"))
+        try:
+            _reference_time(item.get("valid_at"))
+        except ValueError as exc:
+            raise ValueError(f"{source}:{record_number}: {exc}") from exc
         if domain and not item.get("domain"):
             item["domain"] = domain
         prepared.extend(_chunk_record(item, max_chars))
@@ -634,7 +637,13 @@ async def stage_extraction(
     domain = next(iter(domains))
     destination = output.expanduser().resolve()
 
-    from kg_mcp.export import export_graph
+    from kg_mcp.export import export_graph, source_files
+    from kg_mcp.review import _separate_output, default_decisions_path
+
+    sources = source_files(settings)
+    _separate_output(destination, *sources)
+    _separate_output(default_decisions_path(destination), destination, *sources)
+
     from kg_mcp.ladybug import setup_database
     from kg_mcp.runtime import build_graphiti
 
@@ -787,6 +796,17 @@ def main() -> None:
         _restore_main(args, as_json=as_json)
         return
     with refusals(as_json=as_json):
+        if args.review_output:
+            from kg_mcp.config import config_path
+            from kg_mcp.review import _separate_output, default_decisions_path
+
+            sources = [args.input, config_path()]
+            if args.input.is_dir():
+                sources.extend(path for path in args.input.rglob("*") if path.is_file())
+            destination = args.review_output.expanduser().resolve()
+            decisions = default_decisions_path(destination)
+            _separate_output(destination, *sources)
+            _separate_output(decisions, destination, *sources)
         records = read_input(
             args.input,
             input_format=args.input_format,
@@ -876,8 +896,15 @@ def _restore_main(args: argparse.Namespace, *, as_json: bool) -> None:
         source = args.input
         review_receipt = None
         if args.review_decisions:
-            from kg_mcp.review import apply_review_decisions
+            from kg_mcp.export import source_files
+            from kg_mcp.review import (
+                _separate_output,
+                apply_review_decisions,
+                default_approved_path,
+            )
 
+            destination = args.approved_output or default_approved_path(args.input)
+            _separate_output(destination, *source_files(load_config()))
             review_receipt = apply_review_decisions(
                 args.input,
                 args.review_decisions,

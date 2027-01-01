@@ -540,7 +540,10 @@ async def _land(record: dict) -> tuple[str | None, str | None]:
     ``(None, reason)``. An extraction that produced no fact has not landed."""
     from kg_mcp.ingest import ingest_records
 
-    result = await ingest_records([record], apply=True, resume=False)
+    try:
+        result = await ingest_records([record], apply=True, resume=False)
+    except ValueError as exc:
+        return None, str(exc)
     if result["ingested"] != 1:
         return None, result["failed"][0]["error"] if result["failed"] else "not ingested"
     if not result["receipts"] or result["receipts"][0]["edges"] == 0:
