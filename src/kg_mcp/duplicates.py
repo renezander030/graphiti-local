@@ -8,14 +8,28 @@ the proposal queue like any other fact.
 
 from __future__ import annotations
 
-import re
+import unicodedata
 from typing import Any
-
-_NOISE = re.compile(r"[^0-9a-z]+")
 
 
 def normalized_name(name: str) -> str:
-    return " ".join(_NOISE.sub(" ", (name or "").casefold()).split())
+    folded = unicodedata.normalize("NFC", (name or "").casefold())
+    words = []
+    attached = False
+    for char in folded:
+        code = ord(char)
+        # Presentation selectors and the enclosing keycap decorate emoji, not names.
+        if 0xFE00 <= code <= 0xFE0F or 0xE0100 <= code <= 0xE01EF or char == "\u20e3":
+            continue
+        if char.isalnum():
+            words.append(char)
+            attached = True
+        elif unicodedata.category(char).startswith("M") and attached:
+            words.append(char)
+        else:
+            words.append(" ")
+            attached = False
+    return " ".join("".join(words).split())
 
 
 def _member(node: Any) -> dict[str, Any]:
@@ -63,11 +77,13 @@ def cluster_facts(edges: list[Any]) -> list[dict[str, Any]]:
     """Current facts that say the same thing about the same two entities."""
     from kg_mcp.retrieval import current_edge
 
-    buckets: dict[tuple[str, str, str], list[Any]] = {}
+    buckets: dict[tuple[str, str, str, str], list[Any]] = {}
     for edge in edges:
         key = normalized_name(edge.fact)
         if key and current_edge(edge):
-            buckets.setdefault((edge.source_node_uuid, edge.target_node_uuid, key), []).append(edge)
+            buckets.setdefault(
+                (edge.group_id, edge.source_node_uuid, edge.target_node_uuid, key), []
+            ).append(edge)
     clusters = [
         {
             "fact": members[0].fact,

@@ -25,6 +25,29 @@ cloud API key is needed for the local setup.
 
 What changed in each version is in the [changelog](CHANGELOG.md).
 
+## Changes in 0.14.0
+
+- `kg episodes --limit N` and MCP `get_episodes(max_episodes=N)` choose the latest
+  N episodes across all selected groups and return them in chronological order.
+- Graph reports keep records from different groups even when their UUIDs match.
+- Names with two Latin letters (a-z) or digits keep distinct similarity-index entries. This does not change which entities are merged: the pinned core skips fuzzy matching for every two-character name.
+- `kg duplicates` and `kg duplicates --facts` recognize Unicode names and canonically
+  equivalent spellings; accents and vowel marks remain meaningful. Fact duplicates
+  are compared within each group, even when endpoint UUIDs match across groups.
+- `kg-ingest` checks `valid_at` before a dry run or opening a graph. Use an ISO date,
+  an ISO timestamp or `null`; omitting the field still uses the import time.
+- Snapshot review and restore refuse missing or non-text UUIDs and non-text group
+  names. Legacy omitted groups and the embedded empty group still work.
+- Review output must name a different file from its snapshot and decision inputs,
+  including through symbolic links or hard links.
+- Queue reads refuse non-object JSON rows with their line number before a decision
+  can rewrite the file. Preserve the file and repair the reported row before retrying.
+- Searches over several FalkorDB groups rank all candidates together, so the best
+  match can come first regardless of the order of the groups. Extra lookups fall
+  back with a warning when they fail. Synthetic checks used local model stubs;
+  real models, real embeddings, MCP search tools and simultaneous searches over a
+  large group remain untested. See the [full results and limits](CHANGELOG.md#falkordb-search-ranking).
+
 ## Try it in one command
 
 ```bash

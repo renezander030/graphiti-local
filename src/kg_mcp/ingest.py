@@ -54,6 +54,12 @@ def read_records(path: Path, *, skip_invalid: bool = False) -> list[dict[str, An
             if skip_invalid:
                 continue
             raise SystemExit(f"{path}:{line_number}: missing {missing[0]}")
+        try:
+            _reference_time(record.get("valid_at"))
+        except ValueError as exc:
+            if skip_invalid:
+                continue
+            raise SystemExit(f"{path}:{line_number}: {exc}") from exc
         records.append(record)
     return records
 
@@ -127,6 +133,24 @@ def _chunk_record(record: dict[str, Any], max_chars: int) -> list[dict[str, Any]
     return result
 
 
+def input_files(path: Path) -> list[Path]:
+    """The files import reads, using the same discovery rules as output protection."""
+    source = path.expanduser()
+    if not source.exists():
+        raise FileNotFoundError(source)
+    if not source.is_dir():
+        return [source]
+    root = source.resolve()
+    return [
+        candidate
+        for candidate in sorted(source.rglob("*"))
+        if candidate.is_file()
+        and candidate.resolve().is_relative_to(root)
+        and not any(part.startswith(".") for part in candidate.relative_to(source).parts)
+        and candidate.suffix.lower() in TEXT_SUFFIXES | {".json", ".jsonl"}
+    ]
+
+
 def read_input(
     path: Path,
     *,
@@ -145,17 +169,9 @@ def read_input(
         raise FileNotFoundError(source)
 
     if source.is_dir():
-        root = source.resolve()
         records: list[dict[str, Any]] = []
-        for candidate in sorted(item for item in source.rglob("*") if item.is_file()):
-            resolved = candidate.resolve()
+        for candidate in input_files(source):
             relative = candidate.relative_to(source)
-            hidden = any(part.startswith(".") for part in relative.parts)
-            if not resolved.is_relative_to(root) or hidden:
-                continue
-            suffix = candidate.suffix.lower()
-            if suffix not in TEXT_SUFFIXES | {".json", ".jsonl"}:
-                continue
             discovered = read_input(
                 candidate,
                 input_format="auto",
@@ -215,8 +231,12 @@ def read_input(
         )
 
     prepared: list[dict[str, Any]] = []
-    for record in raw_records:
+    for record_number, record in enumerate(raw_records, 1):
         item = dict(record)
+        try:
+            _reference_time(item.get("valid_at"))
+        except ValueError as exc:
+            raise ValueError(f"{source}:{record_number}: {exc}") from exc
         if domain and not item.get("domain"):
             item["domain"] = domain
         prepared.extend(_chunk_record(item, max_chars))
@@ -231,9 +251,14 @@ def _domain(record: dict[str, Any], settings: Settings) -> str:
 
 
 def _reference_time(value: str | None) -> datetime:
-    if not value:
+    if value is None:
         return datetime.now(UTC)
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("valid_at must be an ISO date or datetime string, or null")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("valid_at must be an ISO date or datetime string, or null") from exc
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
@@ -440,6 +465,7 @@ async def ingest_records(
 ) -> dict[str, Any]:
     settings = settings or load_config()
     for record in records:
+        _reference_time(record.get("valid_at"))
         domain = _domain(record, settings)
         allowed_groups(domain, settings)
 
@@ -580,26 +606,43 @@ async def retire_edges(
 
     now = datetime.now(UTC)
     settings = settings_for_group(load_config(), domain)
+    allowed_groups(domain, settings)
     # Retiring adds no vector, so the embedder record neither gates nor changes.
-    async with writing(settings, track_fingerprint=False) as session:
-        found: dict[str, tuple[Any, Any]] = {}
-        for driver, ids in group_scopes(session.graph, settings, [domain]):
-            for edge in await EntityEdge.get_by_uuids(driver, list(edges)):
-                if (edge.group_id or "") in ids:
-                    found.setdefault(edge.uuid, (edge, driver))
-        missing = [uuid_ for uuid_ in edges if uuid_ not in found]
-        if missing:
-            return {"retired": [], "already_invalid": [], "missing": missing}
-        retired, already_invalid = [], []
-        for edge, driver in found.values():
-            if edge.invalid_at is not None:
-                already_invalid.append(edge.uuid)
-                continue
-            await edge.load_fact_embedding(driver)
-            edge.invalid_at, edge.expired_at = ended or now, now
-            await edge.save(driver)
-            retired.append(edge.uuid)
-        session.wrote = bool(retired)
+    retired, already_invalid = [], []
+    saving = None
+    try:
+        async with writing(settings, track_fingerprint=False) as session:
+            found: dict[str, tuple[Any, Any]] = {}
+            for driver, ids in group_scopes(session.graph, settings, [domain]):
+                for edge in await EntityEdge.get_by_uuids(driver, list(edges)):
+                    if (edge.group_id or "") in ids:
+                        found.setdefault(edge.uuid, (edge, driver))
+            missing = [uuid_ for uuid_ in edges if uuid_ not in found]
+            if missing:
+                return {"retired": [], "already_invalid": [], "missing": missing}
+            already_invalid = [
+                edge.uuid for edge, _ in found.values() if edge.invalid_at is not None
+            ]
+            for edge, driver in found.values():
+                if edge.invalid_at is not None:
+                    continue
+                await edge.load_fact_embedding(driver)
+                edge.invalid_at, edge.expired_at = ended or now, now
+                saving = edge.uuid
+                await edge.save(driver)
+                retired.append(edge.uuid)
+                saving = None
+            session.wrote = bool(retired)
+    except ValueError as exc:
+        if retired or already_invalid or saving is not None:
+            detail = (
+                f"{exc}; retirement incomplete: confirmed retired={retired}, "
+                f"already invalid={already_invalid}"
+            )
+            if saving is not None:
+                detail += f"; write outcome unknown for {saving}"
+            raise ValueError(detail) from exc
+        raise
     return {"retired": retired, "already_invalid": already_invalid, "missing": []}
 
 
@@ -621,7 +664,13 @@ async def stage_extraction(
     domain = next(iter(domains))
     destination = output.expanduser().resolve()
 
-    from kg_mcp.export import export_graph
+    from kg_mcp.export import export_graph, source_files
+    from kg_mcp.review import _separate_output, default_decisions_path
+
+    sources = source_files(settings)
+    _separate_output(destination, *sources)
+    _separate_output(default_decisions_path(destination), destination, *sources)
+
     from kg_mcp.ladybug import setup_database
     from kg_mcp.runtime import build_graphiti
 
@@ -755,6 +804,9 @@ def main() -> None:
         ),
     )
     args = parser.parse_args()
+    for name in ("input", "review_output", "review_decisions", "approved_output"):
+        if (path := getattr(args, name)) is not None:
+            setattr(args, name, path.expanduser())
     as_json = not args.human
     if (args.review_decisions or args.approved_output) and not args.restore:
         fail(
@@ -774,6 +826,15 @@ def main() -> None:
         _restore_main(args, as_json=as_json)
         return
     with refusals(as_json=as_json):
+        if args.review_output:
+            from kg_mcp.config import config_path
+            from kg_mcp.review import _separate_output, default_decisions_path
+
+            sources = [*input_files(args.input), config_path()]
+            destination = args.review_output.expanduser().resolve()
+            decisions = default_decisions_path(destination)
+            _separate_output(destination, *sources)
+            _separate_output(decisions, destination, *sources)
         records = read_input(
             args.input,
             input_format=args.input_format,
@@ -863,8 +924,15 @@ def _restore_main(args: argparse.Namespace, *, as_json: bool) -> None:
         source = args.input
         review_receipt = None
         if args.review_decisions:
-            from kg_mcp.review import apply_review_decisions
+            from kg_mcp.export import source_files
+            from kg_mcp.review import (
+                _separate_output,
+                apply_review_decisions,
+                default_approved_path,
+            )
 
+            destination = args.approved_output or default_approved_path(args.input)
+            _separate_output(destination, *source_files(load_config()), kind="restore promotion")
             review_receipt = apply_review_decisions(
                 args.input,
                 args.review_decisions,

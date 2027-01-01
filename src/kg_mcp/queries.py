@@ -45,50 +45,47 @@ async def collect(graph: Any, settings: Any, groups: list[str], fetch: Any) -> l
         for record in records:
             identity = (
                 (record.get("kind"), record.get("group_id"), record["uuid"])
-                if isinstance(record, dict) else record.uuid
+                if isinstance(record, dict) else
+                (type(record).__name__, getattr(record, "group_id", None), record.uuid)
             )
             found.setdefault(identity, record)
     return list(found.values())
-
-
-def rank_merged(results: Any, limit: int) -> Any:
-    """Search results ranked best first across groups and cut to ``limit``.
-
-    graphiti-core searches each FalkorDB group on its own and concatenates the
-    per-group results, so the first group's weak matches come before the next group's
-    strong ones and the list grows to groups x limit (getzep/graphiti#2014). Each kind
-    is reordered by its reranker score, one copy per uuid at its best score.
-    """
-    from graphiti_core.search.search_config import SearchResults
-
-    ranked: dict[str, Any] = {}
-    for kind, scored in (
-        ("edges", "edge_reranker_scores"),
-        ("nodes", "node_reranker_scores"),
-        ("episodes", "episode_reranker_scores"),
-        ("communities", "community_reranker_scores"),
-    ):
-        items, scores = getattr(results, kind), getattr(results, scored)
-        if len(scores) != len(items):  # no comparable scores: keep the order, cut only
-            scores = [0.0] * len(items)
-        best: dict[str, tuple[Any, float]] = {}
-        for item, score in zip(items, scores, strict=True):
-            if item.uuid not in best or score > best[item.uuid][1]:
-                best[item.uuid] = (item, score)
-        top = sorted(best.values(), key=lambda pair: pair[1], reverse=True)[:limit]
-        ranked[kind] = [item for item, _ in top]
-        ranked[scored] = [score for _, score in top]
-    return SearchResults(**ranked)
 
 
 async def ranked_search(
     graph: Any, settings: Any, query: str, config: Any, groups: list[str] | None, **kwargs: Any
 ) -> Any:
     """``graph.search_`` whose results over several FalkorDB groups are ranked as one list."""
-    result = await graph.search_(query, config=config, group_ids=groups, **kwargs)
-    if settings.database.provider == "falkordb" and groups and len(groups) > 1:
-        return rank_merged(result, config.limit)
-    return result
+    search = graph.search_(query, config=config, group_ids=groups, **kwargs)
+    if settings.database.provider != "falkordb" or not groups or len(groups) < 2:
+        return await search
+
+    from kg_mcp.group_ranking import MAX_SECONDS, attempt, rank_across_groups, uses_vectors
+
+    # Well inside the limit for the whole call, so a hanging addition cannot use it up.
+    seconds = min(MAX_SECONDS, settings.graph.query_timeout_seconds / 6)
+    embedding = None
+    if uses_vectors(config):
+        embedding = asyncio.ensure_future(
+            graph.embedder.create(input_data=[query.replace("\n", " ")])
+        )
+    try:
+        result = await search
+    except BaseException:
+        if embedding is not None:
+            embedding.cancel()
+            await asyncio.gather(embedding, return_exceptions=True)
+        raise
+    vector = await attempt("the query's embedding", embedding, seconds) if embedding else None
+    return await rank_across_groups(
+        result,
+        group_scopes(graph, settings, groups),
+        query,
+        config,
+        vector,
+        kwargs.get("center_node_uuid"),
+        seconds,
+    )
 
 
 async def search_facts(
@@ -212,6 +209,26 @@ async def search_nodes(
         eligible=len(found),
         returned=len(returned),
     )
+
+
+async def recent_episodes(graph: Any, groups: list[str] | None, limit: int) -> list[Any]:
+    """The latest episodes across groups, returned in chronological order."""
+    from datetime import UTC, datetime
+
+    if limit < 1:
+        raise ValueError("episode limit must be a positive integer")
+    episodes = await graph.retrieve_episodes(
+        reference_time=datetime.now(UTC), last_n=limit, group_ids=groups
+    )
+    unique = {(episode.group_id, episode.uuid): episode for episode in episodes}
+
+    def order(episode: Any) -> tuple[Any, str, str]:
+        time = episode.valid_at
+        if time.tzinfo is None:
+            time = time.replace(tzinfo=UTC)
+        return time, episode.group_id, episode.uuid
+
+    return sorted(unique.values(), key=order)[-limit:]
 
 
 async def find_edge(

@@ -117,6 +117,29 @@ def json_rows(path: Path) -> Iterator[tuple[int, str, dict[str, Any]]]:
         yield line_number, line, item
 
 
+def source_files(settings: Any) -> list[Path]:
+    """Local inputs that a snapshot must preserve."""
+    from kg_mcp.config import config_path, database_paths
+
+    sources = list(settings._source_paths) or [config_path()]
+    # StorageUtils and StorageConstants in the pinned engine define these sidecars.
+    suffixes = (
+        "",
+        ".wal",
+        ".wal.checkpoint",
+        ".shadow",
+        ".tmp",
+        ".pinned.tmp",
+        ".checkpoint.intent.lock",
+        ".checkpoint.apply.lock",
+    )
+    paths = dict.fromkeys([*settings._database_paths, *database_paths(settings)])
+    for path in paths:
+        for spelling in {path, path.resolve()}:
+            sources.extend(Path(f"{spelling}{suffix}") for suffix in suffixes)
+    return sources
+
+
 async def export_graph(
     graph: Any,
     settings: Any,
@@ -128,7 +151,9 @@ async def export_graph(
     destination = Path(output).expanduser() if output else default_output()
 
     from kg_mcp.queries import collect
+    from kg_mcp.review import _separate_output
 
+    _separate_output(destination, *source_files(settings), kind="export")
     records = await collect(graph, settings, groups, _collect)
 
     header = {
