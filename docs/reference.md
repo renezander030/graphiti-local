@@ -508,8 +508,10 @@ records. Valid inputs retain their existing resume keys.
 
 Snapshots require non-empty text UUIDs and text or null group IDs. Legacy omitted groups and
 embedded empty groups remain supported. Review output paths must differ from all inputs,
-including symlink and hard-link aliases. Extraction checks source documents, configuration and
+including symlink and hard-link aliases. Home-directory paths are expanded before comparison. Directory protection follows import discovery, allowing repeated outputs in hidden folders that import skips. Extraction checks source documents, configuration and
 secret files before starting, including its generated decision output. Graph exports and restore promotion snapshots also
-protect configuration, secret files and embedded database files. A queue row that is not a JSON
+protect configuration, secret files and every configured group's embedded database file, even when reading a single group. The pinned engine's `.wal`, `.wal.checkpoint`, `.shadow`, `.tmp`, `.pinned.tmp`, `.checkpoint.intent.lock` and `.checkpoint.apply.lock` sidecars are protected too. A queue row that is not a JSON
 object also stops `kg ask`, `kg pending` and `kg propose`, as well as decision rewrites, with
 the file and line named; preserve the file and repair that row before retrying.
+
+Approved proposals with an invalid date or a removed group, including retirements, fail individually during drain and release their claims; following valid proposals can still land. A retirement that encounters an invalid value while writing reports confirmed retired facts, facts already invalid and any write whose result is uncertain; it remains in the queue.

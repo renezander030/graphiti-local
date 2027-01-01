@@ -4,8 +4,8 @@
 
 - `kg verify` compares a fact's group and UUID, so an ended copy in one group does not invalidate a current copy in another.
 - Duplicate reports ignore emoji presentation selectors and unattached marks. Keycap decoration is ignored while its digit remains; consecutive vowel marks after a letter remain meaningful.
-- `kg-ingest --review-output` refuses aliases of source documents, configuration and embedded graph files before extraction; its generated decision file is checked too. Graph exports and restore promotion snapshots also preserve configuration, secret files and embedded graph inputs.
-- An approved proposal with an invalid date or a removed group fails individually during drain; other approved proposals can still land.
+- `kg-ingest --review-output` refuses aliases of source documents, configuration and embedded graph files before extraction; its generated decision file is checked too. Home-directory paths are expanded before comparison. Directory checks use the same discovery as import, so hidden review outputs can be reused. Graph exports and restore promotion snapshots also preserve configuration, secret files and embedded graph inputs from every configured group, including the pinned engine's WAL, checkpoint, shadow, temporary, marker and checkpoint-lock files.
+- An approved proposal, including a retirement, with an invalid date or a removed group fails individually during drain; its claim is released and other approved proposals can still land. A retirement interrupted by an invalid value reports confirmed and uncertain writes instead of reporting success.
 - FalkorDB searches prefer a current fact over an ended copy with the same UUID in another group, regardless of group order.
 - Invalid import dates in JSON objects, lists and folders name the source file and record number.
 - `kg episodes --limit 0` exits 2 with "episode limit must be a positive integer"; 0.13.0 returned an empty list.
