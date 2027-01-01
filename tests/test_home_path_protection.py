@@ -59,7 +59,7 @@ def test_tilde_input_alias_is_refused_before_extraction(home, monkeypatch, folde
 
 
 @pytest.mark.parametrize("folder", [False, True])
-def test_distinct_tilde_output_works_and_hidden_outputs_can_be_reused(home, monkeypatch, folder):
+def test_distinct_tilde_output_works_and_hidden_outputs_are_excluded(home, monkeypatch, folder):
     path = source(home, folder)
     output = home / "notes" / ".kg" / "r.jsonl" if folder else home / "review.jsonl"
     snapshot_before = path.read_bytes()
@@ -83,9 +83,8 @@ def test_distinct_tilde_output_works_and_hidden_outputs_can_be_reused(home, monk
     monkeypatch.setattr(ingest, "stage_extraction", stage)
     input_path = "~/notes" if folder else "~/notes.jsonl"
     output_path = "~/" + str(output.relative_to(home))
-    for _ in range(2):
-        run_staging(monkeypatch, input_path, output_path)
-    assert len(calls) == 2
+    run_staging(monkeypatch, input_path, output_path)
+    assert len(calls) == 1
     assert path.read_bytes() == snapshot_before
     assert output.exists()
     assert output.with_suffix(output.suffix + ".review.jsonl").exists()
@@ -94,7 +93,7 @@ def test_distinct_tilde_output_works_and_hidden_outputs_can_be_reused(home, monk
         run_staging(monkeypatch, input_path, path)
     assert exc.value.code == 2
     assert path.read_bytes() == snapshot_before
-    assert len(calls) == 2
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize(

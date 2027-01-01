@@ -117,11 +117,34 @@ def json_rows(path: Path) -> Iterator[tuple[int, str, dict[str, Any]]]:
         yield line_number, line, item
 
 
+def _database_spellings(path: Path) -> set[Path]:
+    """Every path in a symlink chain, including links in parent directories."""
+    resolved = path.resolve()  # Refuse a cycle before walking the spellings.
+    spellings = {resolved}
+    current = path.absolute()
+    while current not in spellings:
+        spellings.add(current)
+        for component in (*reversed(current.parents), current):
+            if component.is_symlink():
+                target = component.readlink()
+                if not target.is_absolute():
+                    target = component.parent / target
+                current = Path(os.path.abspath(target / current.relative_to(component)))
+                break
+        else:
+            break
+    return spellings
+
+
 def source_files(settings: Any) -> list[Path]:
     """Local inputs that a snapshot must preserve."""
     from kg_mcp.config import config_path, database_paths
+    from kg_mcp.fingerprint import FILE
+    from kg_mcp.workspace import workspace_dir
 
     sources = list(settings._source_paths) or [config_path()]
+    metadata = workspace_dir(settings) / FILE
+    sources.extend([metadata, metadata.with_name(metadata.name + ".tmp")])
     # StorageUtils and StorageConstants in the pinned engine define these sidecars.
     suffixes = (
         "",
@@ -132,10 +155,16 @@ def source_files(settings: Any) -> list[Path]:
         ".pinned.tmp",
         ".checkpoint.intent.lock",
         ".checkpoint.apply.lock",
+        ".writer.lock",
+        ".writer.open",
+        ".writer.open.probe",
+        ".embedder.json",
+        ".embedder.json.lock",
+        ".embedder.json.tmp",
     )
     paths = dict.fromkeys([*settings._database_paths, *database_paths(settings)])
     for path in paths:
-        for spelling in {path, path.resolve()}:
+        for spelling in _database_spellings(path):
             sources.extend(Path(f"{spelling}{suffix}") for suffix in suffixes)
     return sources
 

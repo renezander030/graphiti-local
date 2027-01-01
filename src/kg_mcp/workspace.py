@@ -53,8 +53,12 @@ def _read(name: str = "pending.jsonl") -> list[dict]:
     items = []
     # Iterate the file, not str.splitlines(): a fact may hold U+2028 or U+2029, which
     # JSON writes unescaped and splitlines() would treat as a line break.
-    with path.open(encoding="utf-8") as handle:
-        for line_number, line in enumerate(handle, 1):
+    with path.open("rb") as handle:
+        for line_number, raw in enumerate(handle, 1):
+            try:
+                line = raw.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise RuntimeError(f"{path}:{line_number}: queue is not UTF-8") from exc
             if not line.strip():
                 continue
             try:
@@ -396,7 +400,12 @@ def _decidable(item: dict, status: str) -> bool:
         return "approved_digest" not in item
     # An approved item can still be rejected, whoever approved it, until a drain has
     # claimed it or landed any of its facts.
-    return not item.get("draining_at") and not item.get("landed")
+    return not item.get("draining_at") and not _has_writes(item)
+
+
+def _has_writes(item: dict) -> bool:
+    """Confirmed or uncertain graph changes keep an approval claimed across retries."""
+    return bool(item.get("landed") or item.get("retired") or item.get("retirement_unknown"))
 
 
 def _human_set_status(ids: set[str], status: str, *, reason: str = "") -> dict[str, Any]:
@@ -553,14 +562,30 @@ async def _land(record: dict) -> tuple[str | None, str | None]:
 
 async def _drain_retire(item: dict) -> tuple[bool, list[dict]]:
     """Archive completed retirements; retain individual failures for review or retry."""
-    from kg_mcp.ingest import _reference_time, retire_edges
+    from kg_mcp.ingest import RetirementError, _reference_time, retire_edges
+
+    def progress(retired: list[str], already_invalid: list[str]) -> dict:
+        ended = list(dict.fromkeys([*item.get("retired", []), *retired]))
+        invalid = list(dict.fromkeys([*item.get("already_invalid", []), *already_invalid]))
+        return {"retired": ended,
+                "already_invalid": [uuid for uuid in invalid if uuid not in ended]}
+
+    def remember(retired: list[str], already_invalid: list[str], uncertain: list[str]) -> None:
+        _update(item["id"], **progress(retired, already_invalid),
+                retirement_unknown=list(dict.fromkeys([
+                    *item.get("retirement_unknown", []), *uncertain,
+                ])))
 
     try:
         outcome = await retire_edges(
             item["domain"],
             item["edges"],
-            ended=_reference_time(item["valid_at"]) if item.get("valid_at") is not None else None,
+            ended=_reference_time(item["valid_at"]) if item.get("valid_at") else None,
+            on_progress=remember,
         )
+    except RetirementError as exc:
+        remember(exc.retired, exc.already_invalid, exc.uncertain)
+        return False, [{"id": item["id"], "domain": item["domain"], "error": str(exc)}]
     except ValueError as exc:
         return False, [{"id": item["id"], "domain": item["domain"], "error": str(exc)}]
     if outcome["missing"]:
@@ -571,7 +596,9 @@ async def _drain_retire(item: dict) -> tuple[bool, list[dict]]:
                 "error": "fact edge(s) not found in this group: " + ", ".join(outcome["missing"]),
             }
         ]
-    _update(item["id"], archive=True, **outcome)
+    _update(item["id"], archive=True,
+            **progress(outcome["retired"], outcome["already_invalid"]),
+            missing=[], retirement_unknown=[])
     return True, []
 
 
@@ -604,8 +631,8 @@ def _release(item_id: str | None = None) -> int:
     """Hand claims back to the reviewer: the item stays approved, and can be rejected again.
 
     With ``item_id`` only that item is released, once a drain failed it; without it,
-    every claim a stopped drain left behind. An item with landed facts keeps its claim:
-    rejecting it would leave those facts in the graph unreviewed.
+    every claim a stopped drain left behind. An item with landed facts or confirmed
+    or uncertain retirements keeps its claim: rejecting it would hide graph changes.
     """
     released = 0
 
@@ -615,7 +642,7 @@ def _release(item_id: str | None = None) -> int:
             (item_id is None or item.get("id") == item_id)
             and item.get("status") == "approved"
             and item.get("draining_at")
-            and not item.get("landed")
+            and not _has_writes(item)
         ):
             item.pop("draining_at")
             released += 1
