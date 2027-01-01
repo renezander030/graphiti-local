@@ -22,6 +22,7 @@ SUPPORTED_FORMATS = (1, FORMAT_VERSION)
 
 
 def read_snapshot(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    path = path.expanduser()
     header: dict[str, Any] | None = None
     records: list[dict[str, Any]] = []
     identities: set[tuple[Any, Any, Any]] = set()
@@ -39,7 +40,11 @@ def read_snapshot(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
             continue
         if item.get("kind") not in KINDS:
             raise ValueError(f"{path}:{line_number}: unknown record kind {item.get('kind')!r}")
-        identity = (item["kind"], item.get("group_id"), item.get("uuid"))
+        if not isinstance(item.get("uuid"), str) or not item["uuid"].strip():
+            raise ValueError(f"{path}:{line_number}: record uuid must be non-empty text")
+        if item.get("group_id") is not None and not isinstance(item["group_id"], str):
+            raise ValueError(f"{path}:{line_number}: record group_id must be text or null")
+        identity = (item["kind"], item.get("group_id"), item["uuid"])
         if identity in identities:
             raise ValueError(f"{path}:{line_number}: duplicate snapshot identity {identity!r}")
         identities.add(identity)

@@ -486,3 +486,32 @@ still allowed for a new graph.
 ## License
 
 Apache-2.0.
+
+
+## Input and report safeguards
+
+`kg episodes --limit N` and MCP `get_episodes(max_episodes=N)` select N episodes across all
+requested groups, with chronological output. Ties are ordered stably among fetched episodes;
+when a group has more equal-time episodes than the limit, the database selects which copies are
+fetched. `kg episodes --limit 0` exits 2 with "episode limit must be a positive integer"; 0.13.0
+returned an empty list. Group-spanning reports preserve equal UUIDs from distinct groups. Fact
+duplicate clusters require equal groups and endpoint UUIDs; entity and fact names retain Unicode
+letters, digits and vowel marks, with canonical normalization before comparison. Names with two
+Latin letters (a-z) or digits keep distinct similarity-index entries. This does not change which
+entities are merged: the pinned core skips fuzzy matching for every two-character name.
+
+Import `valid_at` values must be ISO dates or timestamps, or null. Validation runs before a dry
+run and before graph access. Omitted values and null still use the import time. Empty text, 0,
+false, [] and {} used to mean import time and are now refused; leave the field out or use null.
+JSONL `--skip-invalid` skips records with invalid dates just as it skips other malformed
+records. Valid inputs retain their existing resume keys.
+
+Snapshots require non-empty text UUIDs and text or null group IDs. Legacy omitted groups and
+embedded empty groups remain supported. Review output paths must differ from all inputs,
+including symlink and hard-link aliases. Home-directory paths are expanded before comparison. Directory protection follows import discovery, allowing repeated outputs in hidden folders that import skips. Extraction checks source documents, configuration and
+secret files before starting, including its generated decision output. Graph exports and restore promotion snapshots also
+protect configuration, secret files and every configured group's embedded database file, even when reading a single group. The pinned engine's `.wal`, `.wal.checkpoint`, `.shadow`, `.tmp`, `.pinned.tmp`, `.checkpoint.intent.lock` and `.checkpoint.apply.lock` sidecars are protected too. A queue row that is not a JSON
+object also stops `kg ask`, `kg pending` and `kg propose`, as well as decision rewrites, with
+the file and line named; preserve the file and repair that row before retrying.
+
+Approved proposals with an invalid date or a removed group, including retirements, fail individually during drain and release their claims; following valid proposals can still land. A retirement that encounters an invalid value while writing reports confirmed retired facts, facts already invalid and any write whose result is uncertain; it remains in the queue.

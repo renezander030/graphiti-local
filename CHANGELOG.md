@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.14.0
+
+- `kg verify` compares a fact's group and UUID, so an ended copy in one group does not invalidate a current copy in another.
+- Duplicate reports ignore emoji presentation selectors and unattached marks. Keycap decoration is ignored while its digit remains; consecutive vowel marks after a letter remain meaningful.
+- `kg-ingest --review-output` refuses aliases of source documents, configuration and embedded graph files before extraction; its generated decision file is checked too. Home-directory paths are expanded before comparison. Directory checks use the same discovery as import, so hidden review outputs can be reused. Graph exports and restore promotion snapshots also preserve configuration, secret files and embedded graph inputs from every configured group, including the pinned engine's WAL, checkpoint, shadow, temporary, marker and checkpoint-lock files.
+- An approved proposal, including a retirement, with an invalid date or a removed group fails individually during drain; its claim is released and other approved proposals can still land. A retirement interrupted by an invalid value reports confirmed and uncertain writes instead of reporting success.
+- FalkorDB searches prefer a current fact over an ended copy with the same UUID in another group, regardless of group order.
+- Invalid import dates in JSON objects, lists and folders name the source file and record number.
+- `kg episodes --limit 0` exits 2 with "episode limit must be a positive integer"; 0.13.0 returned an empty list.
+- Import `valid_at` values of empty text, 0, false, [] or {} used to mean import time and are now refused; leave the field out or use null.
+- A queue row that is not an object also stops `kg ask`, `kg pending` and `kg propose`, with the file and line named.
+
+- Fact duplicate clusters compare copies within one group, so independent graphs sharing endpoint UUIDs remain separate.
+
+- Duplicate reports retain Unicode letters, digits and vowel marks, and treat composed and decomposed spellings alike.
+
+- Imports validate `valid_at` as an ISO date, timestamp or null before planning or opening a graph.
+
+- Snapshot reads require non-empty text UUIDs and text group names before review or restore; legacy missing groups remain supported.
+
+- Queue reads refuse non-object JSON rows before an approval or rejection can rewrite the file and lose them.
+
+- Review templates and approved snapshots refuse output paths that overwrite either input, including symbolic links and hard links.
+
+- Group-spanning graph reports keep records that share a UUID in different groups.
+
+- Names with two Latin letters (a-z) or digits keep distinct similarity-index entries. This does not change which entities are merged: the pinned core skips fuzzy matching for every two-character name.
+
+- `kg episodes --limit` and MCP `get_episodes` return the requested number of most recent episodes across all selected groups.
+
+### FalkorDB search ranking
+
+A search over several FalkorDB groups now gives the best match first regardless of the order in which the groups are named. Candidates from all groups are ranked together instead of comparing positions calculated separately inside each group.
+
+On synthetic data, the backend check returned the best match first in 52 of 52 searches on FalkorDB 6.4.1, compared with 26 of 52 in the recorded 0.12.0 baseline. Neo4j 5.26.35 stayed at 52 of 52. The test endpoints used local model stubs; these numbers do not establish behavior with real models or real embeddings.
+
+A vector search over several groups makes one additional embedding request. When an extra lookup or embedding request fails or takes too long, the search logs a warning and returns its results; the best match may then appear below first place. A query with many words over a very large group can still hit FalkorDB's original query timeout.
+
+Not tested: real models, real embeddings, the MCP server's own search tools, other rerankers, other FalkorDB versions, vector searches in very large groups, and simultaneous searches over a large group. The eight-query limit applies separately to each search, so parallel requests can together exceed the database queue; behavior under that saturation remains unmeasured.
+
+This correction follows 0.13.0. The new-record import repair already included in 0.13.0 is not part of this change.
+
 ## 0.13.0
 
 New installs work again, a graph survives a killed writer, and nine fixes cover model

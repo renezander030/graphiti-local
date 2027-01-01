@@ -114,7 +114,9 @@ class Index:
 
     def words(self, fact: str) -> set[str]:
         words = []
-        for part in f"RELATES_TO {self.also} {fact}".replace("\n", "").lower().split(" "):
+        text = f"RELATES_TO {self.also} {fact}".replace("\n", "").lower()
+        # A backslash before a space keeps both sides one word.
+        for part in re.split(r"(?<!\\) ", text):
             words += STORED.get(part) or re.split(r"[,.-]+", part)
         return {FORMS.get(word, word) for word in words}
 
@@ -553,6 +555,11 @@ def test_a_text_is_split_into_the_words_the_index_stores(text, words):
     assert _words(text) == words
 
 
+@pytest.mark.parametrize(("text", "words"), STORED.items())
+def test_the_index_of_these_tests_stores_them_too(text, words):
+    assert {FORMS.get(word, word) for word in words} <= Index().words(f"yard {text}")
+
+
 def test_a_word_form_with_a_backslash_in_it_counts_as_held(monkeypatch, caplog):
     """The index drops the backslash and finds this text for "run"."""
     crowd = [(30_000, "Running pump yard"), (30_000, "Broken pump yard")]
@@ -568,9 +575,9 @@ def test_a_backslash_at_the_end_leaves_no_word_open(monkeypatch, caplog):
     assert not caplog.records
 
 
-def test_a_word_that_cannot_be_settled_is_reported(monkeypatch, caplog):
-    """A backslash before a sign stays part of the word, which then cannot be asked about."""
-    full = "Pump a\\-b"
+@pytest.mark.parametrize("full", ["Pump a\\-b", "Pump a\\ b"])
+def test_a_word_that_cannot_be_settled_is_reported(full, monkeypatch, caplog):
+    """A backslash before a sign or space stays in the word, which cannot be asked about then."""
     crowd = [(30_000, "Running pump yard"), (30_000, "Broken pump yard"), (1, full)]
     assert not _best_first(monkeypatch, "run pump", full, "Run pump", *crowd)
     assert "could not tell whether results hold 1 words of the query" in caplog.text

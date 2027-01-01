@@ -45,7 +45,8 @@ async def collect(graph: Any, settings: Any, groups: list[str], fetch: Any) -> l
         for record in records:
             identity = (
                 (record.get("kind"), record.get("group_id"), record["uuid"])
-                if isinstance(record, dict) else record.uuid
+                if isinstance(record, dict) else
+                (type(record).__name__, getattr(record, "group_id", None), record.uuid)
             )
             found.setdefault(identity, record)
     return list(found.values())
@@ -208,6 +209,26 @@ async def search_nodes(
         eligible=len(found),
         returned=len(returned),
     )
+
+
+async def recent_episodes(graph: Any, groups: list[str] | None, limit: int) -> list[Any]:
+    """The latest episodes across groups, returned in chronological order."""
+    from datetime import UTC, datetime
+
+    if limit < 1:
+        raise ValueError("episode limit must be a positive integer")
+    episodes = await graph.retrieve_episodes(
+        reference_time=datetime.now(UTC), last_n=limit, group_ids=groups
+    )
+    unique = {(episode.group_id, episode.uuid): episode for episode in episodes}
+
+    def order(episode: Any) -> tuple[Any, str, str]:
+        time = episode.valid_at
+        if time.tzinfo is None:
+            time = time.replace(tzinfo=UTC)
+        return time, episode.group_id, episode.uuid
+
+    return sorted(unique.values(), key=order)[-limit:]
 
 
 async def find_edge(
