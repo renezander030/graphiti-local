@@ -2,6 +2,16 @@
 
 ## 0.14.0
 
+- `kg verify` compares a fact's group and UUID, so an ended copy in one group does not invalidate a current copy in another.
+- Duplicate reports ignore emoji presentation selectors and unattached marks. Keycap decoration is ignored while its digit remains; consecutive vowel marks after a letter remain meaningful.
+- `kg-ingest --review-output` refuses aliases of source documents, configuration and embedded graph files before extraction; its generated decision file is checked too. Graph exports and restore promotion snapshots also preserve configuration, secret files and embedded graph inputs.
+- An approved proposal with an invalid date or a removed group fails individually during drain; other approved proposals can still land.
+- FalkorDB searches prefer a current fact over an ended copy with the same UUID in another group, regardless of group order.
+- Invalid import dates in JSON objects, lists and folders name the source file and record number.
+- `kg episodes --limit 0` exits 2 with "episode limit must be a positive integer"; 0.13.0 returned an empty list.
+- Import `valid_at` values of empty text, 0, false, [] or {} used to mean import time and are now refused; leave the field out or use null.
+- A queue row that is not an object also stops `kg ask`, `kg pending` and `kg propose`, with the file and line named.
+
 - Fact duplicate clusters compare copies within one group, so independent graphs sharing endpoint UUIDs remain separate.
 
 - Duplicate reports retain Unicode letters, digits and vowel marks, and treat composed and decomposed spellings alike.
@@ -16,7 +26,7 @@
 
 - Group-spanning graph reports keep records that share a UUID in different groups.
 
-- Two-character entity names keep their own similarity-index entries instead of becoming empty matches.
+- Names with two Latin letters (a-z) or digits keep distinct similarity-index entries. This does not change which entities are merged: the pinned core skips fuzzy matching for every two-character name.
 
 - `kg episodes --limit` and MCP `get_episodes` return the requested number of most recent episodes across all selected groups.
 

@@ -30,7 +30,7 @@ What changed in each version is in the [changelog](CHANGELOG.md).
 - `kg episodes --limit N` and MCP `get_episodes(max_episodes=N)` choose the latest
   N episodes across all selected groups and return them in chronological order.
 - Graph reports keep records from different groups even when their UUIDs match.
-- Two-character names keep distinct similarity-index entries during entity resolution.
+- Names with two Latin letters (a-z) or digits keep distinct similarity-index entries. This does not change which entities are merged: the pinned core skips fuzzy matching for every two-character name.
 - `kg duplicates` and `kg duplicates --facts` recognize Unicode names and canonically
   equivalent spellings; accents and vowel marks remain meaningful. Fact duplicates
   are compared within each group, even when endpoint UUIDs match across groups.
