@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- An input or output path that begins with an unknown home-directory name, such as `~draft.jsonl`, returns the normal JSON error instead of a traceback.
+- A retirement that stops partway keeps its claim once a fact has ended or a write is uncertain, so it can be retried but no longer rejected. Progress is saved around each write, and the archive lists facts ended by earlier attempts as retired instead of already invalid.
+- A queued retirement with an empty `valid_at` uses the drain time instead of failing on every drain.
+- A decision that is not text is refused with the file and line named.
+- `kg-ingest --review-output` and decision templates need a new output filename. An existing snapshot or decision file is kept, so staging again cannot reset a review. This replaces the reuse of hidden review outputs described under 0.14.0.
+- A queue file that is not UTF-8 is refused with the file and line named.
+- Graph exports, staging and restore promotion also protect every link in a chain of symbolic links to an embedded graph, the writer lock files and the embedder records.
+- MCP `get_episode_entities` keeps nodes and edges that share a UUID in different groups.
+
 ## 0.14.0
 
 - `kg verify` compares a fact's group and UUID, so an ended copy in one group does not invalidate a current copy in another.

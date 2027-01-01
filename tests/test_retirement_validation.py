@@ -113,7 +113,8 @@ async def test_retirement_write_failure_reports_confirmed_and_uncertain_changes(
     assert "already invalid=['e0']" in error
     assert "write outcome unknown for e2" in error
     assert [row["id"] for row in workspace._read()] == [bad["id"]]
-    assert not workspace._read()[0].get("draining_at")
+    assert workspace._read()[0].get("draining_at")
+    assert workspace._human_set_status({bad["id"]}, "rejected")["changed"] == 0
     assert {row["id"] for row in workspace._read("archive.jsonl")} == {row["id"] for row in good}
 
 

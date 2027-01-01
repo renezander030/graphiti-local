@@ -65,6 +65,8 @@ def create_decision_template(snapshot: Path, output: Path | None = None) -> dict
     destination = (output or default_decisions_path(snapshot)).expanduser()
     _separate_output(destination, snapshot)
     edges = _review_edges(records)
+    if destination.exists() or destination.is_symlink():
+        raise ValueError(f"review output already exists: {destination}; choose a new output file")
     review_header = {
         "kind": "review",
         "format_version": REVIEW_FORMAT_VERSION,
@@ -108,7 +110,7 @@ def _read_decisions(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
             raise ValueError(f"{path}:{line_number}: expected a decision row")
         if item.get("record_kind") != "entity_edge":
             raise ValueError(f"{path}:{line_number}: decisions are scoped to entity_edge")
-        if item.get("decision") not in DECISIONS:
+        if not isinstance(item.get("decision"), str) or item["decision"] not in DECISIONS:
             raise ValueError(f"{path}:{line_number}: invalid decision {item.get('decision')!r}")
         if item.get("decision") == "refuse" and not str(item.get("reason") or "").strip():
             raise ValueError(f"{path}:{line_number}: refused facts require a reason")
