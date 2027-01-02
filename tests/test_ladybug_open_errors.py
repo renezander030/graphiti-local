@@ -531,6 +531,7 @@ async def test_an_mcp_answer_keeps_the_cause_and_drops_the_advice(tmp_path: Path
     _damage(path)
     server = create_server(settings)
     async with server.settings.lifespan(server):
-        answer = await server._tool_manager.call_tool("search_nodes", {"query": "x"})
+        result = await server.call_tool("search_nodes", {"query": "x"})
+        answer = result.structured_content
     assert f"copy {path} and {path}.wal together" in answer["error"]
     assert "truncate the WAL" not in answer["error"]

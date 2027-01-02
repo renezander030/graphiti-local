@@ -151,3 +151,9 @@ Independent community project built on [Graphiti](https://github.com/getzep/grap
 not affiliated with or endorsed by Zep. [Apache-2.0](LICENSE).
 
 <!-- mcp-name: io.github.renezander030/graphiti-local -->
+
+## MCP protocol compatibility
+
+Graphiti Local uses the Python MCP v2 SDK and serves the 2025 initialization handshake and 2026-07-28 per-request protocol from the same stdio or authenticated HTTP entry. The six read-only tools, group grants and unknown-argument refusal remain in place. `pytest -q tests/test_protocol_versions.py` checks both actual stdio wires with a dummy graph; no database, model or user configuration is loaded. SDK v2 no longer installs httpx, so Graphiti Local declares it explicitly for graphiti-core and its own existing client code.
+
+The optional `tests/check_conformance.py PATH_TO_OFFICIAL_CONFORMANCE_JS` runner uses only the dummy HTTP fixture and saves separate official-suite reports for both revisions. The full reference suite requests example tool names, prompts and resources that this six-read-tool server does not expose; retain those diagnostic failures rather than treating the aggregate as a product compatibility score.

@@ -282,18 +282,18 @@ async def test_every_mcp_tool_declares_it_only_reads():
     for tool in await create_server().list_tools():
         hints = tool.annotations
         assert hints is not None, tool.name
-        assert (hints.readOnlyHint, hints.destructiveHint, hints.idempotentHint) == (
+        assert (hints.read_only_hint, hints.destructive_hint, hints.idempotent_hint) == (
             True,
             False,
             True,
         )
-        assert hints.openWorldHint is False
+        assert hints.open_world_hint is False
 
 
 async def test_an_unknown_mcp_argument_is_refused_by_name(mcp_server):
     async with _client(mcp_server) as client:
         refused = await client.call_tool("search_nodes", {"query": "Aurora", "group_id": "x"})
-    assert refused.isError
+    assert refused.is_error
     message = refused.content[0].text
     assert "group_id" in message
     assert "group_ids" in message, "the refusal names what the tool accepts"
@@ -336,15 +336,15 @@ def mcp_server(configured, monkeypatch):
 async def test_an_mcp_read_reports_the_groups_it_searched(mcp_server, tool, arguments):
     async with _client(mcp_server) as client:
         result = await client.call_tool(tool, arguments)
-    assert not result.isError
-    assert result.structuredContent["groups"] == ["example"]
+    assert not result.is_error
+    assert result.structured_content["groups"] == ["example"]
 
 
 def _client(server):
     """A client session connected to the server in memory, as an MCP client sees it."""
-    from mcp.shared.memory import create_connected_server_and_client_session
+    from mcp import Client
 
-    return create_connected_server_and_client_session(server)
+    return Client(server, mode="legacy")
 
 
 # --- the opt-in OpenAI reranker keeps working after gpt-4.1-nano is retired ---

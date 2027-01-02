@@ -77,11 +77,9 @@ async def test_cli_and_mcp_share_global_episode_limit(monkeypatch):
     cli = await _graph_command_on(args, settings)
     assert [row['uuid'] for row in cli['episodes']] == ['b-5', 'b-6']
     server = create_server(settings)
-    async with server._mcp_server.lifespan(server._mcp_server):
+    async with server.settings.lifespan(server):
         result = await server.call_tool(
             'get_episodes', {'group_ids': ['b', 'a'], 'max_episodes': 2}
         )
-    payload = result[1] if isinstance(result, tuple) else result
-    if not isinstance(payload, dict):
-        payload = json.loads(payload[0].text)
+    payload = result.structured_content or json.loads(result.content[0].text)
     assert [row['uuid'] for row in payload['episodes']] == ['b-5', 'b-6']

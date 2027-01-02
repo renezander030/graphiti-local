@@ -385,12 +385,12 @@ def test_a_running_server_answers_before_during_and_after_a_failure(broken, monk
 
     async def ask():
         result = await server.call_tool("search_memory_facts", {"query": QUERY})
-        payload = result[1] if isinstance(result, tuple) else json.loads(result[0].text)
+        payload = result.structured_content or json.loads(result.content[0].text)
         assert "error" not in payload, payload
         return [fact["fact"] for fact in payload["facts"]]
 
     async def scenario():
-        async with server._mcp_server.lifespan(server._mcp_server):
+        async with server.settings.lifespan(server):
             before = await ask()
             graph.driver.server.broken = broken
             during = await ask()

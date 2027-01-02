@@ -165,13 +165,11 @@ def test_mcp_tool_reports_a_timeout_instead_of_hanging(configure, monkeypatch):
     server = create_server(load_config())
 
     async def call():
-        async with server._mcp_server.lifespan(server._mcp_server):
+        async with server.settings.lifespan(server):
             return await server.call_tool("search_memory_facts", {"query": "anything"})
 
     result = asyncio.run(call())
-    payload = result[1] if isinstance(result, tuple) else result
-    if not isinstance(payload, dict):
-        payload = json.loads(payload[0].text)
+    payload = result.structured_content or json.loads(result.content[0].text)
     assert "timed out after 0.05s" in payload["error"]
 
 
@@ -197,8 +195,21 @@ def test_allowed_hosts_become_a_dns_rebinding_allow_list():
     assert transport_security(Settings()) is None, "no list means the SDK default"
 
 
-def test_server_carries_the_allow_list():
-    from kg_mcp.server import create_server
+def test_server_carries_the_allow_list(monkeypatch):
+    from types import SimpleNamespace
+
+    from kg_mcp.server import serve
+
+    passed = {}
+
+    def app(**kwargs):
+        passed.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(
+        "kg_mcp.server.create_server", lambda _: SimpleNamespace(streamable_http_app=app)
+    )
+    monkeypatch.setattr("uvicorn.run", lambda *a, **k: None)
 
     settings = Settings.model_validate(
         {
@@ -209,7 +220,8 @@ def test_server_carries_the_allow_list():
             }
         }
     )
-    assert create_server(settings).settings.transport_security.allowed_hosts == ["kg.internal:*"]
+    serve(settings)
+    assert passed["transport_security"].allowed_hosts == ["kg.internal:*"]
 
 
 # --- the embedder that wrote the graph is recorded and enforced ---
