@@ -199,16 +199,14 @@ def test_falkor_multi_label_node_search_fans_out(monkeypatch):
     server = create_server(Settings())
 
     async def call():
-        async with server._mcp_server.lifespan(server._mcp_server):
+        async with server.settings.lifespan(server):
             return await server.call_tool(
                 "search_nodes",
                 {"query": "name _ here", "entity_types": ["Person", "Company"]},
             )
 
     result = asyncio.run(call())
-    payload = result[1] if isinstance(result, tuple) else result
-    if not isinstance(payload, dict):
-        payload = json.loads(payload[0].text)
+    payload = result.structured_content or json.loads(result.content[0].text)
     assert [node["uuid"] for node in payload["nodes"]] == ["node-Person", "node-Company"]
     assert calls == [("name here", ["Person"]), ("name here", ["Company"])]
 

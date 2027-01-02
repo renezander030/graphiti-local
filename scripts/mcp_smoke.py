@@ -11,8 +11,7 @@ import json
 import os
 import sys
 
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
+from mcp import Client, StdioServerParameters
 
 EXPECTED = {
     "get_entity_edge",
@@ -30,16 +29,19 @@ async def main() -> None:
     parameters = StdioServerParameters(
         command=sys.argv[1], args=sys.argv[2:], env=dict(os.environ)
     )
-    async with stdio_client(parameters) as (read, write), ClientSession(read, write) as session:
-        await session.initialize()
-        names = {tool.name for tool in (await session.list_tools()).tools}
-        if names != EXPECTED:
-            raise AssertionError(f"unexpected tools: {sorted(names)}")
-        status = await session.call_tool("get_status", {})
-        payload = status.structuredContent or {}
-        if status.isError or payload.get("status") != "ok":
-            raise AssertionError(status)
-        print(json.dumps({"tools": sorted(names), "status": status.model_dump(mode="json")}))
+    for mode in ["legacy", "2026-07-28"]:
+        async with Client(parameters, mode=mode) as session:
+            names = {tool.name for tool in (await session.list_tools()).tools}
+            if names != EXPECTED:
+                raise AssertionError(f"unexpected tools: {sorted(names)}")
+            status = await session.call_tool("get_status", {})
+            payload = status.structured_content or {}
+            if status.is_error or payload.get("status") != "ok":
+                raise AssertionError(status)
+            print(json.dumps({
+                "protocol": mode, "tools": sorted(names),
+                "status": status.model_dump(mode="json", by_alias=True),
+            }))
 
 
 if __name__ == "__main__":

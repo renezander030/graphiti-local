@@ -13,8 +13,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from kg_mcp import queries
@@ -32,7 +32,7 @@ from kg_mcp.runtime import bounded
 logger = logging.getLogger(__name__)
 # Every tool only reads, and repeating a call changes nothing, so clients may run it unasked.
 READ_ONLY = ToolAnnotations(
-    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+    read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
 )
 _request_group_scope: ContextVar[frozenset[str] | None] = ContextVar(
     "request_group_scope", default=None
@@ -154,14 +154,14 @@ def transport_security(settings: Settings | None):
     )
 
 
-class StrictFastMCP(FastMCP):
+class StrictMCPServer(MCPServer):
     """Refuse a tool argument the tool does not declare instead of silently ignoring it.
 
     A misspelled scope (``group_id`` for ``group_ids``) would otherwise read the default
     groups and return plausible results from the wrong scope.
     """
 
-    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+    async def call_tool(self, name: str, arguments: dict[str, Any], context=None) -> Any:
         tool = self._tool_manager.get_tool(name)
         if tool is not None:
             declared = set(tool.parameters.get("properties") or {})
@@ -171,14 +171,14 @@ class StrictFastMCP(FastMCP):
                     f"unknown argument(s) for {name}: {', '.join(unknown)}; "
                     f"it accepts: {', '.join(sorted(declared)) or 'no arguments'}"
                 )
-        return await super().call_tool(name, arguments)
+        return await super().call_tool(name, arguments, context)
 
 
-def create_server(settings: Settings | None = None) -> FastMCP:
+def create_server(settings: Settings | None = None) -> MCPServer:
     state: dict[str, Any] = {}
 
     @asynccontextmanager
-    async def lifespan(_: FastMCP):
+    async def lifespan(_: MCPServer):
         from kg_mcp.runtime import build_graphiti
 
         active = settings or load_config()
@@ -194,13 +194,10 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             for graph in graphs.values():
                 await graph.close()
 
-    mcp = StrictFastMCP(
+    mcp = StrictMCPServer(
         "Graphiti Local",
         instructions="Read-only access to an allow-listed temporal knowledge graph.",
-        host=settings.server.host if settings else "127.0.0.1",
-        port=settings.server.port if settings else 8000,
         lifespan=lifespan,
-        transport_security=transport_security(settings),
     )
 
     def configured() -> Settings:
@@ -550,7 +547,9 @@ def serve(settings: Settings) -> None:
     # Config validation already refuses this transport without a token, so the gate
     # cannot be skipped by omitting configuration.
     app = BearerTokenMiddleware(
-        server.streamable_http_app(),
+        server.streamable_http_app(
+            host=settings.server.host, transport_security=transport_security(settings)
+        ),
         settings.server.auth.grants(),
         settings.graph.groups,
     )

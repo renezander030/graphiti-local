@@ -216,7 +216,10 @@ def two_users(tmp_path: Path, monkeypatch):
 
 
 async def _call(server, name: str, arguments: dict):
-    return await server._tool_manager.call_tool(name, arguments)
+    import json
+
+    result = await server.call_tool(name, arguments)
+    return result.structured_content or json.loads(result.content[0].text)
 
 
 @needs_extensions

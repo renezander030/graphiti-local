@@ -238,11 +238,9 @@ async def test_09_mcp_provenance_keeps_group_scoped_identities(monkeypatch):
     graph = SimpleNamespace(driver=Driver(), close=AsyncMock())
     monkeypatch.setattr("kg_mcp.runtime.build_graphiti", lambda *a, **k: graph)
     server = create_server(Settings.model_validate({"graph": {"groups": ["a", "b"]}}))
-    async with server._mcp_server.lifespan(server._mcp_server):
+    async with server.settings.lifespan(server):
         result = await server.call_tool("get_episode_entities", {"episode_uuids": ["episode"]})
-    payload = result[1] if isinstance(result, tuple) else result
-    if not isinstance(payload, dict):
-        payload = json.loads(payload[0].text)
+    payload = result.structured_content or json.loads(result.content[0].text)
     for kind, uuid in [("nodes", "node"), ("edges", "edge")]:
         assert [(row["group_id"], row["uuid"]) for row in payload[kind]] == [("a", uuid),
                                                                          ("b", uuid)]

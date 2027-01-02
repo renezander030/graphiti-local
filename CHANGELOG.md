@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The MCP server answers both the 2025 initialization handshake and the 2026-07-28 protocol, over stdio and HTTP. It now needs the MCP Python SDK 2.4.1 or newer.
 - An input or output path that begins with an unknown home-directory name, such as `~draft.jsonl`, returns the normal JSON error instead of a traceback.
 - A retirement that stops partway keeps its claim once a fact has ended or a write is uncertain, so it can be retried but no longer rejected. Progress is saved around each write, and the archive lists facts ended by earlier attempts as retired instead of already invalid.
 - A queued retirement with an empty `valid_at` uses the drain time instead of failing on every drain.
